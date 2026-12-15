@@ -719,3 +719,28 @@ def test_non_review_sse_errors_keep_status_fallback(body):
 def test_nested_review_error():
     error = status_error(400, body={"error": {"code": "data_inspection_failed"}})
     assert classify_error(error).code == "content_review_rejected"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_sse_combines_data_only_within_one_event(newline):
+    body = newline.join(
+        [
+            "data: invalid",
+            "",
+            "event: error",
+            'data: {"error":',
+            ": heartbeat",
+            'data:{"code":"data_inspection_failed",',
+            'data: "message":"Output data may contain inappropriate content."}}',
+        ]
+    )
+    assert (
+        classify_error(status_error(400, body=body)).code
+        == "output_content_review_rejected"
+    )
+
+
+@pytest.mark.parametrize("prefix", ["data: invalid\n", "data: [DONE]\n\n"])
+def test_sse_does_not_extract_isolated_review_line(prefix):
+    body = prefix + 'data: {"error":{"code":"data_inspection_failed"}}'
+    assert classify_error(status_error(400, body=body)).code == "upstream_bad_request"

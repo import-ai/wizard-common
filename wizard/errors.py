@@ -62,11 +62,23 @@ def _body(error: openai.APIError) -> dict:
     if body is None:
         body = error.message
     if isinstance(body, str):
-        for line in body.splitlines():
-            if not line.startswith("data:"):
+        # SDKs may strip the trailing blank line of the final event.
+        normalized = (
+            body.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        )
+        for block in normalized.split("\n\n"):
+            data = []
+            for line in block.split("\n"):
+                field, _, value = line.partition(":")
+                if field == "data":
+                    data.append(value.removeprefix(" "))
+            if not data:
                 continue
+            payload = "\n".join(data)
+            if payload.strip() == "[DONE]":
+                break
             try:
-                event = json.loads(line.removeprefix("data:"))
+                event = json.loads(payload)
             except (ValueError, RecursionError):
                 continue
             if isinstance(event, dict) and isinstance(event.get("error"), dict):
