@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -57,7 +58,24 @@ def _find_api_error(error: BaseException) -> openai.APIError | None:
 
 def _body(error: openai.APIError) -> dict:
     body = getattr(error, "body", None)
-    return body if isinstance(body, dict) else {}
+    # The SDK may expose an HTTP error as raw SSE text instead of decoded JSON.
+    if body is None:
+        body = error.message
+    if isinstance(body, str):
+        for line in body.splitlines():
+            if not line.startswith("data:"):
+                continue
+            try:
+                event = json.loads(line.removeprefix("data:"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict) and isinstance(event.get("error"), dict):
+                return event["error"]
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    nested = body.get("error")
+    return nested if isinstance(nested, dict) else body
 
 
 def _string_or_none(value: Any) -> str | None:

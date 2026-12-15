@@ -671,3 +671,51 @@ async def test_stream_wrapper_error_dump_omits_none_fields():
     assert "upstream_status" not in error
     assert "upstream_code" not in error
     assert "upstream_request_id" not in error
+
+
+@pytest.mark.parametrize(
+    ("direction", "expected"),
+    [
+        ("Input", "content_review_rejected"),
+        ("Output", "output_content_review_rejected"),
+    ],
+)
+def test_review_in_sse_http_error(direction, expected):
+    payload = {
+        "error": {
+            "code": "data_inspection_failed",
+            "message": f"{direction} text data may contain inappropriate content.",
+        }
+    }
+    raw = f"data: {json.dumps(payload)}\n\ndata: [DONE]\n\n"
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            400, text=raw, headers={"content-type": "text/event-stream"}
+        )
+    )
+    with openai.OpenAI(
+        api_key="test", http_client=httpx.Client(transport=transport)
+    ) as client:
+        with pytest.raises(openai.BadRequestError) as exc:
+            client.chat.completions.create(model="test", messages=[], stream=True)
+    info = classify_error(exc.value)
+    assert info.code == expected
+    assert not info.retryable
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "data: invalid",
+        "data: []",
+        'data: {"error":{"message":"data_inspection_failed"}}',
+        'data: {"error":{"code":"invalid_parameter_error"}}',
+    ],
+)
+def test_non_review_sse_errors_keep_status_fallback(body):
+    assert classify_error(status_error(400, body=body)).code == "upstream_bad_request"
+
+
+def test_nested_review_error():
+    error = status_error(400, body={"error": {"code": "data_inspection_failed"}})
+    assert classify_error(error).code == "content_review_rejected"
