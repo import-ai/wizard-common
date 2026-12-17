@@ -23,17 +23,13 @@ from wizard_common.wizard.errors import (
 )
 from wizard_common.wizard.utils import stream_wrapper
 
-INPUT_MESSAGE_ZH = (
-    "本次请求未通过模型服务的安全审核，请修改相关内容后重试，或新建对话。"
-)
-INPUT_MESSAGE_EN = (
-    "This request did not pass the model service's safety review. Edit the relevant "
-    "content and try again, or start a new conversation."
-)
-OUTPUT_MESSAGE_ZH = "生成的回复未通过模型服务的安全审核，请新建对话或修改后重试。"
-OUTPUT_MESSAGE_EN = (
-    "The generated reply did not pass the model service's safety review. Start a new "
-    "conversation or edit the relevant content and try again."
+INPUT_MESSAGE_ZH = "输入内容或对话上下文可能包含敏感信息，请调整后重试。"
+INPUT_MESSAGE_EN = "Your input or conversation history may contain sensitive information. Please revise it and try again."
+OUTPUT_MESSAGE_ZH = "AI 生成的内容可能包含敏感信息，请重新生成或换个方式提问。"
+OUTPUT_MESSAGE_EN = "The AI response may contain sensitive information. Please regenerate it or rephrase your question."
+UNKNOWN_MESSAGE_ZH = "内容未通过审核，请调整后重试。"
+UNKNOWN_MESSAGE_EN = (
+    "The content did not pass review. Please make adjustments and try again."
 )
 GENERIC_MESSAGE_ZH = "网络错误，请稍后重试。"
 GENERIC_MESSAGE_EN = "Network error. Please try again later."
@@ -144,7 +140,6 @@ async def collect(stream, request, trace_info):
     [
         "Input text data may contain inappropriate content.",
         "  input text DATA may contain inappropriate content.",
-        None,
         "Input text data may contain output content that is inappropriate.",
     ],
 )
@@ -153,7 +148,7 @@ def test_input_review_classification(message):
     if message is not None:
         body["message"] = message
     info = classify_error(status_error(400, body=body))
-    assert info.code == "content_review_rejected"
+    assert info.code == "content_filter_input"
     assert info.retryable is False
     assert info.upstream_status == 400
     assert info.upstream_code == "data_inspection_failed"
@@ -170,7 +165,7 @@ def test_input_review_classification(message):
 )
 def test_output_review_classification(message):
     info = classify_error(review_error(message))
-    assert info.code == "output_content_review_rejected"
+    assert info.code == "content_filter_output"
     assert info.retryable is False
     assert info.upstream_status == 400
     assert info.upstream_code == "data_inspection_failed"
@@ -249,7 +244,7 @@ def test_streaming_api_error_with_data_inspection():
         },
     )
     info = classify_error(error)
-    assert info.code == "output_content_review_rejected"
+    assert info.code == "content_filter_output"
     assert info.upstream_status is None
     assert info.upstream_code == "data_inspection_failed"
 
@@ -278,7 +273,7 @@ def test_non_api_error(error):
 
 def test_wrapped_api_error_is_unwrapped():
     info = classify_error(wrapped_error(review_error()))
-    assert info.code == "content_review_rejected"
+    assert info.code == "content_filter_input"
     assert info.upstream_status == 400
     assert info.upstream_request_id == UPSTREAM_REQUEST_ID
 
@@ -292,7 +287,7 @@ def test_context_api_error_is_unwrapped():
         except RuntimeError as outer:
             error = outer
     info = classify_error(error)
-    assert info.code == "content_review_rejected"
+    assert info.code == "content_filter_input"
 
 
 def test_unwrap_depth_is_bounded():
@@ -332,15 +327,13 @@ def test_upstream_request_id_fallbacks():
     ],
 )
 def test_language_selection(lang, expected):
-    info = StreamErrorInfo(code="content_review_rejected", retryable=False)
+    info = StreamErrorInfo(code="content_filter_input", retryable=False)
     assert render_error_message(info, lang) == expected
 
 
 def test_review_copy_is_exact():
-    input_info = StreamErrorInfo(code="content_review_rejected", retryable=False)
-    output_info = StreamErrorInfo(
-        code="output_content_review_rejected", retryable=False
-    )
+    input_info = StreamErrorInfo(code="content_filter_input", retryable=False)
+    output_info = StreamErrorInfo(code="content_filter_output", retryable=False)
     assert render_error_message(input_info, None) == INPUT_MESSAGE_ZH
     assert render_error_message(input_info, "English") == INPUT_MESSAGE_EN
     assert render_error_message(output_info, None) == OUTPUT_MESSAGE_ZH
@@ -394,7 +387,7 @@ def test_visible_message_excludes_ids_and_upstream_details():
         "追踪 ID",
     ):
         assert leaked not in response.message
-    assert response.code == "content_review_rejected"
+    assert response.code == "content_filter_input"
     assert response.retryable is False
     assert response.request_id == "req-1"
     assert response.trace_id == TRACE_ID_HEX
@@ -465,7 +458,7 @@ def test_span_attributes(monkeypatch):
     attributes = dict(
         (call.args[0], call.args[1]) for call in span.set_attribute.call_args_list
     )
-    assert attributes["error_code"] == "content_review_rejected"
+    assert attributes["error_code"] == "content_filter_input"
     assert attributes["error.retryable"] is False
     assert attributes["error.request_id"] == "req-1"
     assert attributes["error.upstream_status"] == 400
@@ -507,7 +500,7 @@ def test_log_payload_is_whitelisted(caplog, monkeypatch):
     assert len(records) == 1
     record = records[0]
     payload = record.msg
-    assert payload["error_code"] == "content_review_rejected"
+    assert payload["error_code"] == "content_filter_input"
     assert payload["retryable"] is False
     assert payload["upstream_status"] == 400
     assert payload["upstream_code"] == "data_inspection_failed"
@@ -602,7 +595,7 @@ async def test_stream_wrapper_error_after_deltas():
     chunks = await collect(stream, make_request(), TraceInfo("req-1"))
     assert [chunk["response_type"] for chunk in chunks] == ["delta", "error", "done"]
     error = chunks[-2]
-    assert error["code"] == "content_review_rejected"
+    assert error["code"] == "content_filter_input"
     assert error["message"] == INPUT_MESSAGE_ZH
     assert error["retryable"] is False
     assert error["request_id"] == "req-1"
@@ -676,8 +669,8 @@ async def test_stream_wrapper_error_dump_omits_none_fields():
 @pytest.mark.parametrize(
     ("direction", "expected"),
     [
-        ("Input", "content_review_rejected"),
-        ("Output", "output_content_review_rejected"),
+        ("Input", "content_filter_input"),
+        ("Output", "content_filter_output"),
     ],
 )
 def test_review_in_sse_http_error(direction, expected):
@@ -718,7 +711,7 @@ def test_non_review_sse_errors_keep_status_fallback(body):
 
 def test_nested_review_error():
     error = status_error(400, body={"error": {"code": "data_inspection_failed"}})
-    assert classify_error(error).code == "content_review_rejected"
+    assert classify_error(error).code == "content_filter_unknown"
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
@@ -734,13 +727,63 @@ def test_sse_combines_data_only_within_one_event(newline):
             'data: "message":"Output data may contain inappropriate content."}}',
         ]
     )
-    assert (
-        classify_error(status_error(400, body=body)).code
-        == "output_content_review_rejected"
-    )
+    assert classify_error(status_error(400, body=body)).code == "content_filter_output"
 
 
 @pytest.mark.parametrize("prefix", ["data: invalid\n", "data: [DONE]\n\n"])
 def test_sse_does_not_extract_isolated_review_line(prefix):
     body = prefix + 'data: {"error":{"code":"data_inspection_failed"}}'
     assert classify_error(status_error(400, body=body)).code == "upstream_bad_request"
+
+
+@pytest.mark.parametrize(
+    ("message", "expected", "zh", "en"),
+    [
+        (
+            "Input text data may contain inappropriate content.",
+            "content_filter_input",
+            INPUT_MESSAGE_ZH,
+            INPUT_MESSAGE_EN,
+        ),
+        (
+            "Output data may contain inappropriate content.",
+            "content_filter_output",
+            OUTPUT_MESSAGE_ZH,
+            OUTPUT_MESSAGE_EN,
+        ),
+        (
+            "Blocked by policy",
+            "content_filter_unknown",
+            UNKNOWN_MESSAGE_ZH,
+            UNKNOWN_MESSAGE_EN,
+        ),
+        (
+            "Input/output blocked",
+            "content_filter_unknown",
+            UNKNOWN_MESSAGE_ZH,
+            UNKNOWN_MESSAGE_EN,
+        ),
+        (
+            "Outputting",
+            "content_filter_unknown",
+            UNKNOWN_MESSAGE_ZH,
+            UNKNOWN_MESSAGE_EN,
+        ),
+        (None, "content_filter_unknown", UNKNOWN_MESSAGE_ZH, UNKNOWN_MESSAGE_EN),
+    ],
+)
+def test_sse_filter_response(message, expected, zh, en):
+    body = {"type": "data_inspection_failed"}
+    if message is not None:
+        body["message"] = message
+    raw = "data: " + json.dumps({"error": body})
+    error = openai.APIError(
+        raw, request=httpx.Request("POST", "https://model.example"), body=raw
+    )
+    for lang, copy in [(None, zh), ("English", en)]:
+        response = build_stream_error_response(error, lang=lang)
+        assert response.code == expected
+        assert response.message == copy
+        assert response.retryable is False
+        if message:
+            assert message not in response.model_dump_json()
