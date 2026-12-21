@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,20 +11,20 @@ from pydantic import BaseModel
 
 from wizard_common.grimoire.entity.api import ChatErrorResponse
 
-CONTENT_REVIEW_MESSAGE_ZH = (
-    "本次请求未通过模型服务的安全审核，请修改相关内容后重试，或新建对话。"
+INPUT_MESSAGE_ZH = "输入内容或对话上下文可能包含敏感信息，请调整后重试。"
+INPUT_MESSAGE_EN = "Your input or conversation history may contain sensitive information. Please revise it and try again."
+OUTPUT_MESSAGE_ZH = "AI 生成的内容可能包含敏感信息，请重新生成或换个方式提问。"
+OUTPUT_MESSAGE_EN = "The AI response may contain sensitive information. Please regenerate it or rephrase your question."
+UNKNOWN_MESSAGE_ZH = "内容未通过审核，请调整后重试。"
+UNKNOWN_MESSAGE_EN = (
+    "The content did not pass review. Please make adjustments and try again."
 )
-CONTENT_REVIEW_MESSAGE_EN = (
-    "This request did not pass the model service's safety review. Edit the relevant "
-    "content and try again, or start a new conversation."
-)
-OUTPUT_CONTENT_REVIEW_MESSAGE_ZH = (
-    "生成的回复未通过模型服务的安全审核，请新建对话或修改后重试。"
-)
-OUTPUT_CONTENT_REVIEW_MESSAGE_EN = (
-    "The generated reply did not pass the model service's safety review. Start a new "
-    "conversation or edit the relevant content and try again."
-)
+
+_FILTER_MESSAGES = {
+    "content_filter_input": (INPUT_MESSAGE_ZH, INPUT_MESSAGE_EN),
+    "content_filter_output": (OUTPUT_MESSAGE_ZH, OUTPUT_MESSAGE_EN),
+    "content_filter_unknown": (UNKNOWN_MESSAGE_ZH, UNKNOWN_MESSAGE_EN),
+}
 GENERIC_ERROR_MESSAGE_ZH = "网络错误，请稍后重试。"
 GENERIC_ERROR_MESSAGE_EN = "Network error. Please try again later."
 
@@ -57,7 +58,36 @@ def _find_api_error(error: BaseException) -> openai.APIError | None:
 
 def _body(error: openai.APIError) -> dict:
     body = getattr(error, "body", None)
-    return body if isinstance(body, dict) else {}
+    # The SDK may expose an HTTP error as raw SSE text instead of decoded JSON.
+    if body is None:
+        body = error.message
+    if isinstance(body, str):
+        # SDKs may strip the trailing blank line of the final event.
+        normalized = (
+            body.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+        )
+        for block in normalized.split("\n\n"):
+            data = []
+            for line in block.split("\n"):
+                field, _, value = line.partition(":")
+                if field == "data":
+                    data.append(value.removeprefix(" "))
+            if not data:
+                continue
+            payload = "\n".join(data)
+            if payload.strip() == "[DONE]":
+                break
+            try:
+                event = json.loads(payload)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict) and isinstance(event.get("error"), dict):
+                return event["error"]
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    nested = body.get("error")
+    return nested if isinstance(nested, dict) else body
 
 
 def _string_or_none(value: Any) -> str | None:
@@ -102,10 +132,14 @@ def classify_error(error: Exception) -> StreamErrorInfo:
     review_code = (upstream_code or "").lower()
     review_type = (upstream_type or "").lower()
     if review_code == _DATA_INSPECTION_FAILED or review_type == _DATA_INSPECTION_FAILED:
-        if (upstream_message or "").lstrip().lower().startswith("output"):
-            code = "output_content_review_rejected"
+        # Only trust a directional prefix in the structured provider message.
+        message = (_string_or_none(body.get("message")) or "").lower().split()
+        if message[:2] in (["input", "text"], ["input", "data"]):
+            code = "content_filter_input"
+        elif message[:2] in (["output", "text"], ["output", "data"]):
+            code = "content_filter_output"
         else:
-            code = "content_review_rejected"
+            code = "content_filter_unknown"
         return StreamErrorInfo(
             code=code,
             retryable=False,
@@ -152,14 +186,9 @@ def classify_error(error: Exception) -> StreamErrorInfo:
 
 def render_error_message(info: StreamErrorInfo, lang: str | None) -> str:
     english = lang == "English"
-    if info.code == "content_review_rejected":
-        return CONTENT_REVIEW_MESSAGE_EN if english else CONTENT_REVIEW_MESSAGE_ZH
-    if info.code == "output_content_review_rejected":
-        return (
-            OUTPUT_CONTENT_REVIEW_MESSAGE_EN
-            if english
-            else OUTPUT_CONTENT_REVIEW_MESSAGE_ZH
-        )
+    if messages := _FILTER_MESSAGES.get(info.code):
+        zh, en = messages
+        return en if english else zh
     return GENERIC_ERROR_MESSAGE_EN if english else GENERIC_ERROR_MESSAGE_ZH
 
 
