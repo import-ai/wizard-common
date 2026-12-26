@@ -39,6 +39,8 @@ class MessageAttrs(ChatRequestOptions):
 
 
 class MessageDto(BaseModel):
+    # Retain the persisted ID for trace correlation only.
+    id: str | None = Field(default=None, exclude=True)
     message: dict
     attrs: MessageAttrs | None = Field(default=None)
 
