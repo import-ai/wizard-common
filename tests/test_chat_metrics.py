@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -331,6 +332,9 @@ class FakeSpan:
     def __init__(self):
         self.attributes: dict = {}
 
+    def is_recording(self):
+        return True
+
     def set_attribute(self, key, value):
         self.attributes[key] = value
 
@@ -363,6 +367,10 @@ async def test_normal_completion_after_a_block_records_blocked_count_only():
         responses = [r async for r in agent.astream(TraceInfo(), request())]
 
     outer = next(span for name, span in fake_tracer.spans if name == "agent.astream")
+    summary = json.loads(outer.attributes["agent_request"])
+    assert "messages" not in summary
+    assert summary["messages_count"] == len(request().messages or [])
+    assert outer.attributes["conversation_id"] == request().conversation_id
     assert outer.attributes["agent.loop_guard.blocked_count"] == 1
     assert "agent.loop_guard.stop_reason" not in outer.attributes
     assert not any(
