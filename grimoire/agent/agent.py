@@ -28,7 +28,7 @@ from wizard_common.grimoire.agent.loop_guard import (
     render_guard_warn_note,
     render_loop_stop_instruction,
 )
-from wizard_common.grimoire.agent.request_trace import agent_request_trace
+from wizard_common.grimoire.agent.request_trace import record_agent_request
 from wizard_common.grimoire.agent.saved_resource import saved_resource_prompt_content
 from wizard_common.grimoire.agent.tool_executor import ToolExecutor
 from wizard_common.grimoire.agent.tps_calculator import TPSCalculator
@@ -786,13 +786,7 @@ class Agent(BaseSearchableAgent):
         :return: An async iterable of ChatResponse objects.
         """
         with tracer.start_as_current_span("agent.astream") as span:
-            if span.is_recording():
-                span.set_attributes(
-                    {
-                        "conversation_id": agent_request.conversation_id,
-                        "agent_request": agent_request_trace(agent_request),
-                    }
-                )
+            record_agent_request(span, agent_request)
             trace_info.info(
                 {
                     "request": agent_request.model_dump(

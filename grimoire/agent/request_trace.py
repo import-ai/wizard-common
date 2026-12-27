@@ -1,18 +1,18 @@
 import hashlib
 import json
-import logging
 
 import rfc8785
+from opentelemetry.trace import Span
 
 from wizard_common.grimoire.entity.api import AgentRequest
 
 
-def agent_request_trace(request: AgentRequest) -> str:
-    """Summarize the serialized history without changing the agent's input."""
+def record_agent_request(span: Span, request: AgentRequest) -> None:
+    if not span.is_recording():
+        return
+
     payload = request.model_dump(
-        mode="json",
-        exclude_none=True,
-        exclude={"conversation_id", "share_access_token"},
+        exclude_none=True, exclude={"conversation_id", "share_access_token"}
     )
     history = payload.pop("messages", [])
     if request.query_persisted and request.messages:
@@ -22,7 +22,10 @@ def agent_request_trace(request: AgentRequest) -> str:
     payload["messages_count"] = len(history)
     try:
         payload["messages_sha256"] = hashlib.sha256(rfc8785.dumps(history)).hexdigest()
-    except rfc8785.CanonicalizationError:
-        # Invalid Unicode or out-of-range numbers must not interrupt the stream.
-        logging.getLogger(__name__).warning("Cannot canonicalize agent message history")
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    except Exception as exc:
+        # A failed digest must not interrupt the stream or expose message content.
+        span.set_attribute("agent_request.messages_sha256_error", type(exc).__name__)
+    span.set_attribute("conversation_id", request.conversation_id)
+    span.set_attribute(
+        "agent_request", json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    )
