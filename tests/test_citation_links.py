@@ -368,8 +368,8 @@ def test_same_token_with_two_destinations_never_chooses_one():
         assert render([token], [WEB, other, WEB]) == "链接不可用"
 
 
-@pytest.mark.parametrize("mode", ["legacy", "resume", "conflict", "same", "fresh"])
-def test_duplicate_history_does_not_send_clients_to_the_first_match(mode):
+@pytest.mark.parametrize("mode", ["active", "resume", "conflict", "same", "fresh"])
+def test_only_active_collisions_rewrite_badges(mode):
     from wizard_common.grimoire.agent.citation_registry import CitationRegistry
     from wizard_common.grimoire.entity.api import MessageDto
 
@@ -396,7 +396,10 @@ def test_duplicate_history_does_not_send_clients_to_the_first_match(mode):
 
     marker = "[[1]](C1-video)"
     text = "{{ref:C1-video:T}} " + marker + " [[2]](C2-other) end"
-    if mode in ("fresh", "conflict"):
+    if mode == "fresh":
+        assert not registry.ambiguous_markers
+        expected = f"链接不可用 {marker}"
+    elif mode == "conflict":
         expected = "链接不可用 〔1〕"
     elif mode == "same":
         expected = f"[Yoga]({old.link}) {marker}"

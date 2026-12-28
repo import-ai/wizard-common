@@ -32,7 +32,7 @@ def test_branch_high_water_mark_and_answer_scope():
     other = CitationRegistry()
     other.restore(saved, [], resume=False)
     assert other.allocate(old).startswith("C44-")
-    assert other.turn_id != registry.turn_id
+    assert set(saved) == {"version", "next_index", "bindings", "conflicts"}
 
 
 def test_duplicates_are_idempotent_but_conflicts_stay_blocked_after_resume():
@@ -82,8 +82,6 @@ def test_random_search_resume_and_new_turn_sequences(seed):
             registry.restore(saved, history, resume=op == "resume")
             if op == "fresh":
                 active.clear()
-            else:
-                assert registry.turn_id == saved["turn_id"]
         for key in used:
             cite = registry.resolve(key)
             assert (cite.link if cite else None) == active.get(key)
