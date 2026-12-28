@@ -145,20 +145,16 @@ def test_noncanonical_marker_targets(text, expected):
 
 
 @pytest.mark.parametrize("gap", ["", " ", "。 ", ". "])
-def test_adjacent_marker_overrides_fabricated_link(gap):
-    text = f"[Watch](https://example.org/watch/WRONG){gap}[[1]](C1-video)"
-    expected = f"[Watch]({URL}){gap}[[1]](C1-video)"
-    assert render(text) == expected
+def test_marker_does_not_bind_an_ordinary_link(gap):
+    text = f"[Home](https://docs.example.com/){gap}[[1]](C1-video)"
     for i in range(len(text) + 1):
-        assert render([text[:i], text[i:]]) == expected
+        assert render([text[:i], text[i:]]) == text
 
 
-def test_correct_visible_url_as_well_as_destination():
-    wrong = "https://example.org/WRONG"
-    assert (
-        render(f"[{wrong}]({wrong}) [[1]](C1-video)")
-        == f"[{URL}]({URL}) [[1]](C1-video)"
-    )
+def test_do_not_rewrite_visible_url_or_target():
+    url = "https://example.org/guide"
+    text = f"[{url}]({url}) [[1]](C1-video)"
+    assert render(text) == text
 
 
 @pytest.mark.parametrize(
@@ -181,7 +177,7 @@ def test_leave_unassociated_links_alone(suffix):
     assert render(text) == text
 
 
-def test_adjacent_link_and_marker_are_not_exposed_early():
+def test_complete_direct_link_is_emitted_without_waiting_for_a_marker():
     links = CitationLinks()
     list(
         links.process(
@@ -191,41 +187,39 @@ def test_adjacent_link_and_marker_are_not_exposed_early():
         )
     )
     list(links.process(ChatBOSResponse(role="assistant")))
-    assert not list(
-        links.process(delta("[Watch](https://example.org/WRONG) [[1]](C1-"))
-    )
-    assert (
-        list(links.process(delta("video)")))[0].message.content
-        == f"[Watch]({URL}) [[1]](C1-video)"
-    )
+    frame = delta("[Docs](https://docs.example.com/)")
+    assert list(links.process(frame)) == [frame]
 
 
-def test_replay_next_link_after_failed_marker_lookahead():
+def test_direct_link_followed_by_explicit_citation_link():
     text = "[site](https://other.example) [<title>](http://C1-video)"
     assert render(text) == f"[site](https://other.example) [Yoga]({URL})"
 
 
-def test_repair_three_distinct_direct_links_and_preserve_parameters():
-    sources = [
-        WEB,
-        Citation(
-            id="C10-yoga",
-            source="web",
-            link="https://example.org/BV19o67BBE33?p=10&v=1",
-        ),
-        Citation(
-            id="C4-video", source="web", link="https://example.org/7621188255283671910"
-        ),
-    ]
-    wrong, expected = [], []
-    for index, cite in zip((1, 10, 4), sources, strict=True):
-        marker = f"[[{index}]]({cite.id})"
-        wrong.append(f"[Play](https://example.org/WRONG) {marker}")
-        expected.append(f"[Play]({cite.link}) {marker}")
-    assert render("\n".join(wrong), sources) == "\n".join(expected)
+def test_multiple_sources_at_sentence_end_do_not_retarget_links():
+    other = Citation(
+        id="C10-yoga", source="web", link="https://example.org/other?p=10&v=1"
+    )
+    text = f"[A]({URL})、[B]({other.link})。 [[1]](C1-video) [[10]](C10-yoga)"
+    assert render(text, [WEB, other]) == text
+    assert render([text], [WEB, other]) == text
 
 
-def test_failed_lookahead_does_not_rewrite_code_images_or_other_turns():
+@pytest.mark.parametrize("slashes", [1, 2, 3, 4])
+def test_escaped_backticks_across_deltas(slashes):
+    prefix = "Use " + "\\" * slashes + "`"
+    link = "[<title>](http://C1-video)"
+    resolved = f"[Yoga]({URL})"
+    if slashes % 2:
+        text, expected = prefix + link, prefix + resolved
+    else:
+        text, expected = prefix + link + "` " + link, prefix + link + "` " + resolved
+    for i in range(len(text) + 1):
+        assert render([text[:i], text[i:]]) == expected
+    assert render(text) == expected
+
+
+def test_preserve_code_images_or_other_turns():
     raw = "[Play](https://example.org/WRONG) [[1]](C1-video)"
     assert render(raw, []) == raw
     assert render(raw, [WEB.model_copy(update={"source": "share"})]) == raw

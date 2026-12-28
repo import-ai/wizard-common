@@ -10,11 +10,10 @@ from wizard_common.grimoire.entity.api import (
     ChatDeltaResponse,
     ChatEOSResponse,
 )
-from wizard_common.grimoire.entity.retrieval import Citation, format_cite_marker
+from wizard_common.grimoire.entity.retrieval import Citation
 
 _MARKER_URL = re.compile(r"https?://(C[0-9]+(?:-[A-Za-z0-9-]+)?)/?")
 _RESERVED = re.compile(r"https?://C[0-9][^./:?#]*(?:[/?#].*)?")
-_GAP = re.compile(r"[。.!?！？]?[ \t]{0,8}")
 _ID = re.compile(r"C[0-9]+(?:-[A-Za-z0-9-]+)?")
 _PLACEHOLDERS = {"<url>", "<title>"}
 
@@ -63,20 +62,19 @@ class CitationLinks:
     def __init__(self, lang: str | None = None):
         self._unavailable = "Link unavailable" if lang == "English" else "链接不可用"
         self._web: dict[str, Citation] = {}
-        self._markers: dict[str, Citation] = {}
-        self._direct = ""
-        self._after = ""
         self._depth = 0
         self._assistant = False
         self._pending = ""
         self._code = ""
         self._ticks = ""
         self._previous = ""
+        self._escape_next = False
 
     def process(self, frame: ChatBaseResponse) -> Iterator[ChatBaseResponse]:
         if isinstance(frame, ChatBOSResponse):
             self._assistant = frame.role == "assistant"
             self._previous = self._code = self._ticks = ""
+            self._escape_next = False
         elif isinstance(frame, ChatEOSResponse):
             if tail := self._finish():
                 yield ChatDeltaResponse.model_validate({"message": {"content": tail}})
@@ -88,7 +86,6 @@ class CitationLinks:
                     for cite in frame.attrs.citations:
                         if cite.source == "web" and _ID.fullmatch(cite.id):
                             self._web[cite.id] = cite
-                            self._markers[format_cite_marker(cite.id)] = cite
             elif self._assistant and message.content:
                 text = self._feed(message.content)
                 if not text and not (
@@ -103,10 +100,6 @@ class CitationLinks:
         yield frame
 
     def _finish(self) -> str:
-        if self._direct:
-            tail = self._direct + self._after
-            self._direct = self._after = ""
-            return tail
         pending, self._pending = self._pending, ""
         self._depth = 0
         label, end, target = pending[1:].partition("]")
@@ -125,48 +118,21 @@ class CitationLinks:
             return _render(label, self._web.get(match[1]), self._unavailable)
         if label in _PLACEHOLDERS or _RESERVED.fullmatch(target):
             return _render(label, None, self._unavailable)
-        if self._markers and _valid_url(target):
-            # Do not emit a model URL until we know whether it has a source.
-            self._direct = raw
-            return ""
+        # A sentence-end citation can support multiple unrelated links.
         return raw
-
-    def _lookahead(self, char: str) -> str:
-        """Only an adjacent, exact tool marker binds a direct link to a result."""
-        self._after += char
-        gap, bracket, rest = self._after.partition("[")
-        if _GAP.fullmatch(gap):
-            marker = bracket + rest
-            if cite := self._markers.get(marker):
-                label = self._direct[1:].partition("](")[0]
-                if _valid_url(label):
-                    label = "<url>"
-                self._direct = self._after = ""
-                return _render(label, cite, self._unavailable) + gap + marker
-            if not bracket or (
-                len(marker) <= 160
-                and any(key.startswith(marker) for key in self._markers)
-            ):
-                return ""
-
-        # The lookahead may itself start a link, code span or legacy marker.
-        raw, suffix = self._direct, self._after
-        self._direct = self._after = ""
-        return raw + self._feed(suffix)
 
     def _feed(self, text: str) -> str:
         out = []
         for char in text:
-            if self._direct:
-                out.append(self._lookahead(char))
-                continue
+            escaped = self._escape_next
+            self._escape_next = not escaped and char == "\\"
             previous, self._previous = self._previous, char
             if self._depth:
                 if char in "\r\n" or len(self._pending) >= 4608:
                     out.append(self._finish())
                 else:
                     self._pending += char
-                    if previous != "\\":
+                    if not escaped:
                         if char == "(":
                             self._depth += 1
                         elif char == ")":
@@ -189,7 +155,11 @@ class CitationLinks:
                 self._pending = ""
 
             # Count delimiters across deltas, including fences split by the model.
-            if char in "`~" and (not self._ticks or self._ticks[0] == char):
+            if (
+                (self._code or not escaped)
+                and char in "`~"
+                and (not self._ticks or self._ticks[0] == char)
+            ):
                 if len(self._ticks) < 128:
                     self._ticks += char
                 out.append(char)
@@ -200,7 +170,7 @@ class CitationLinks:
                 elif self._ticks == self._code:
                     self._code = ""
                 self._ticks = ""
-            if not self._code and char == "[" and previous not in ("!", "\\"):
+            if not self._code and char == "[" and previous != "!" and not escaped:
                 self._pending = char
             else:
                 out.append(char)
