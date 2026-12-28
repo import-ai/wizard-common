@@ -15,10 +15,12 @@ from wizard_common.grimoire.entity.api import (
 from wizard_common.grimoire.entity.retrieval import Citation, format_cite_marker
 
 _ID = re.compile(r"C[0-9]+(?:-[A-Za-z0-9-]+)?")
-_PREFIX = "<ref "
+# Only the citation ID namespace is reserved, not general <ref> XML.
+_PREFIX = '<ref id="C'
+_START = re.compile(re.escape(_PREFIX) + r"[0-9]")
 # This is a reserved wire token, not general XML. No arbitrary attributes or URLs.
 _REF = re.compile(
-    r'<ref +id="(?P<key>[^"<>]+)"'
+    r'<ref id="(?P<key>[^"<>]+)"'
     r'(?: +type="(?P<kind>title|url)"| +text="(?P<label>[^"<>]+)")? */>'
 )
 _MAX_TOKEN = 512
@@ -96,10 +98,12 @@ class CitationLinks:
         self._unavailable = "Link unavailable" if lang == "English" else "链接不可用"
         self._web: dict[str, Citation] = {}
         self._assistant = False
+        self._after_bang = False
         self._pending = ""
 
     def process(self, frame: ChatBaseResponse) -> Iterator[ChatBaseResponse]:
         if isinstance(frame, ChatBOSResponse):
+            self._after_bang = False
             self._assistant = frame.role == "assistant"
             self._pending = ""
         elif isinstance(frame, ChatEOSResponse):
@@ -115,6 +119,8 @@ class CitationLinks:
                             self._web[cite.id] = cite
             elif self._assistant and message.content:
                 text = self._feed(message.content)
+                if text:
+                    self._after_bang = text.endswith("!")
                 if not text and not (
                     frame.attrs or message.reasoning_content or message.tool_calls
                 ):
@@ -136,9 +142,10 @@ class CitationLinks:
         out = []
         pos = 0
         while (start := data.find("<", pos)) >= 0:
-            out.append(data[pos:start])
-            if not data.startswith(_PREFIX, start):
-                if len(data) - start < len(_PREFIX) and _PREFIX.startswith(
+            if start > pos:
+                out.append(data[pos:start])
+            if not _START.match(data, start):
+                if len(data) - start <= len(_PREFIX) and _PREFIX.startswith(
                     data[start:]
                 ):
                     self._pending = data[start:]
@@ -160,10 +167,15 @@ class CitationLinks:
                 continue
             pos = end + 1
             ref = Reference.parse(data[start:pos])
-            out.append(
+            rendered = (
                 render_markdown(ref, self._web.get(ref.key), self._unavailable)
                 if ref
                 else self._unavailable
             )
+            # A Markdown link immediately following "!" becomes an image.
+            after_bang = out[-1].endswith("!") if out else self._after_bang
+            if after_bang and rendered.startswith("["):
+                out.append(" ")
+            out.append(rendered)
         out.append(data[pos:])
         return "".join(out)

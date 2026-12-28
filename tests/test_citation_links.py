@@ -186,7 +186,7 @@ def test_no_history_or_private_target():
         '<ref id="C1-video" type="wrong"/>',
         '<ref id="C1-video" href="https://wrong"/>',
         '<ref id="C1-',
-        '<ref id="xxx">',
+        '<ref id="C1-xxx">',
     ],
 )
 def test_bad_markers_and_interrupted_streams(bad):
@@ -228,3 +228,35 @@ def test_non_content_and_partial_deltas():
         delta("Link unavailable"),
         ChatEOSResponse(),
     ]
+
+
+@pytest.mark.parametrize("citations", [(), (WEB,)])
+@pytest.mark.parametrize(
+    "text",
+    [
+        '示例：`<ref name="source">文献</ref>`',
+        '<ref id="xxx">',
+        '<ref id="chapter">ordinary XML</ref>',
+        '<ref id="Chapter">ordinary XML</ref>',
+        "<ref 是什么？请看下面这段说明。",
+        "literal <ref ",
+    ],
+)
+def test_non_protocol_text_is_preserved(text, citations):
+    for split in range(len(text) + 1):
+        assert render([text[:split], text[split:]], citations) == text
+    assert render(text, citations) == text
+
+
+@pytest.mark.parametrize("bang", ["!", '<ref id="C99" text="!"/>'])
+def test_exclamation_before_reference_does_not_create_markdown_image(bang):
+    text = f'Try it{bang}<ref id="C1-video" type="title"/>'
+    expected = f"Try it! [Yoga]({URL})"
+    for split in range(len(text) + 1):
+        assert render([text[:split], text[split:]]) == expected
+    assert render(text) == expected
+    assert render('Try it!<ref id="C9" text="Watch"/>') == "Try it!Watch"
+    assert (
+        render("Try it![image](https://example.org)")
+        == "Try it![image](https://example.org)"
+    )
