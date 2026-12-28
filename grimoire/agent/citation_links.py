@@ -14,9 +14,11 @@ from wizard_common.grimoire.entity.retrieval import (
     WEB_REF_ID,
     WEB_REF_LIMIT,
     WEB_REF_PREFIX,
+    WEB_REF_SUFFIX,
     Citation,
 )
 
+_BOUNDARY = re.compile(r"[{}\r\n]")
 _BODY = re.compile(WEB_REF_ID.pattern + r":[TU]")
 _FRAGMENT = re.compile(r"[A-Za-z0-9-]*(?::[A-Za-z0-9-]*)?")
 
@@ -110,13 +112,15 @@ class CitationLinks:
 
     def _finish(self) -> str:
         tail, self._pending = self._pending, ""
-        return self._recover(tail) if tail.startswith(WEB_REF_PREFIX) else tail
+        if tail.startswith(WEB_REF_PREFIX):
+            return self._recover(tail.removesuffix("}"))
+        return tail
 
     def _feed(self, text: str) -> str:
         data, self._pending = self._pending + text, ""
         out = []
         pos = 0
-        while (start := data.find("【", pos)) >= 0:
+        while (start := data.find("{", pos)) >= 0:
             if start > pos:
                 out.append(data[pos:start])
             candidate = data[start : start + WEB_REF_LIMIT]
@@ -124,20 +128,20 @@ class CitationLinks:
                 if WEB_REF_PREFIX.startswith(candidate):
                     self._pending = candidate
                     return "".join(out)
-                out.append("【")
+                out.append("{")
                 pos = start + 1
                 continue
 
             # After the mode, the only legal next character is the closer.
             # Leave all following prose in the input, even across deltas.
             body = _BODY.match(candidate, len(WEB_REF_PREFIX))
-            if body and body.end() < len(candidate) and candidate[body.end()] != "】":
+            if body and body.end() < len(candidate) and candidate[body.end()] != "}":
                 out.append(self._unavailable)
                 pos = start + body.end()
                 continue
 
             # Never consume a line break or the start of another token.
-            boundary = re.search(r"[】【\r\n]", candidate[1:])
+            boundary = _BOUNDARY.search(candidate, len(WEB_REF_PREFIX))
             if not boundary:
                 if len(candidate) < WEB_REF_LIMIT:
                     self._pending = candidate
@@ -145,11 +149,19 @@ class CitationLinks:
                 out.append(self._recover(candidate))
                 pos = start + WEB_REF_LIMIT
                 continue
-            pos = start + 1 + boundary.start()
-            if data[pos] != "】":
+            pos = start + boundary.start()
+            if data[pos] != "}":
                 out.append(self._recover(data[start:pos]))
                 continue
-            pos += 1
+            # A delta may stop between the two closing braces.
+            if pos + 1 == len(data) and len(candidate) < WEB_REF_LIMIT:
+                self._pending = candidate
+                return "".join(out)
+            if not candidate.startswith(WEB_REF_SUFFIX, boundary.start()):
+                out.append(self._unavailable)
+                pos += 1
+                continue
+            pos += len(WEB_REF_SUFFIX)
             rendered = self._web.get(data[start:pos], self._unavailable)
             # A Markdown link immediately following "!" becomes an image.
             after_bang = out[-1].endswith("!") if out else self._after_bang

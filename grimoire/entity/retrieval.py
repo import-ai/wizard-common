@@ -8,7 +8,8 @@ from common.utils import remove_continuous_break_lines
 from pydantic import BaseModel, Field, field_validator
 from pypinyin import lazy_pinyin
 
-WEB_REF_PREFIX = "【ref:"
+WEB_REF_PREFIX = "{{ref:"
+WEB_REF_SUFFIX = "}}"
 WEB_REF_LIMIT = 96
 WEB_REF_ID = re.compile(r"C[0-9]+(?:-[A-Za-z0-9-]+)?")
 CITATION_ID_PATTERN = re.compile(r"^C(\d+)(?:-|$)")
@@ -182,10 +183,13 @@ class Citation(PromptCite):
         """The search prompt and the stream registry share the same wire keys."""
         if self.source != "web" or not WEB_REF_ID.fullmatch(self.id):
             return {}
-        prefix = WEB_REF_PREFIX + self.id
-        if len(prefix) + len(":T】") > WEB_REF_LIMIT:
+        prefix = WEB_REF_PREFIX + self.id + ":"
+        if len(prefix) + 1 + len(WEB_REF_SUFFIX) > WEB_REF_LIMIT:
             return {}
-        return {"title_ref": prefix + ":T】", "url_ref": prefix + ":U】"}
+        return {
+            "title_ref": prefix + "T" + WEB_REF_SUFFIX,
+            "url_ref": prefix + "U" + WEB_REF_SUFFIX,
+        }
 
     def to_prompt(self, exclude_id: bool = False) -> str:
         attrs: dict = self.model_dump(
