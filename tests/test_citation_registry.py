@@ -87,3 +87,16 @@ def test_random_search_resume_and_new_turn_sequences(seed):
         for key in used:
             cite = registry.resolve(key)
             assert (cite.link if cite else None) == active.get(key)
+
+
+def test_resource_identity_includes_namespace_and_does_not_grant_a_web_binding():
+    resource = video("C2-video", "private").model_copy(
+        update={"source": "private", "namespace_id": "one"}
+    )
+    registry = CitationRegistry()
+    registry.register("first", [resource, resource])
+    assert not registry.ambiguous_markers
+    assert registry.resolve(resource.id) is None
+    registry.register("second", [resource.model_copy(update={"namespace_id": "two"})])
+    assert registry.ambiguous_markers == {"[[2]](C2-video)": "C2-video"}
+    assert registry.resolve(resource.id) is None

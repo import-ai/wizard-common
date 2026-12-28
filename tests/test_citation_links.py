@@ -416,3 +416,50 @@ def test_duplicate_history_does_not_send_clients_to_the_first_match(mode):
             if isinstance(item, ChatDeltaResponse)
         )
         assert output == expected + " [[2]](C2-other) end"
+
+
+@pytest.mark.parametrize("source", ["private", "share", None])
+@pytest.mark.parametrize("scope", ["web", "resource", "both", "reverse"])
+def test_mixed_source_collision_never_links_to_another_target(source, scope):
+    from wizard_common.grimoire.agent.citation_registry import CitationRegistry
+    from wizard_common.grimoire.entity.api import MessageDto
+
+    resource = WEB.model_copy(update={"source": source, "link": "privateResource1"})
+    pairs = [("resource", resource), ("web", WEB)]
+    if scope in ("resource", "reverse"):
+        pairs.reverse()
+    history = [
+        MessageDto.model_validate(
+            {
+                "message": {"role": "tool", "tool_call_id": call},
+                "attrs": {"citations": [cite]},
+            }
+        )
+        for call, cite in pairs
+    ]
+    registry = CitationRegistry(history)
+    for call, cite in pairs:
+        if scope in ("both", "reverse", call):
+            registry.register(call, [cite])
+
+    text = "{{ref:C1-video:T}} [[1]](C1-video)"
+    expected = f"[Yoga]({URL}) [1]({URL})" if scope == "web" else "链接不可用 〔1〕"
+    saved = registry.snapshot()
+    restored = CitationRegistry(history)
+    restored.restore(saved, history, resume=True)
+    for state in (registry, restored):
+        links = CitationLinks(registry=state)
+        frames = [
+            ChatBOSResponse(role="assistant"),
+            *map(delta, text),
+            ChatEOSResponse(),
+        ]
+        assert (
+            "".join(
+                item.message.content or ""
+                for frame in frames
+                for item in links.process(frame)
+                if isinstance(item, ChatDeltaResponse)
+            )
+            == expected
+        )

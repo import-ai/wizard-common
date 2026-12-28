@@ -14,6 +14,11 @@ from wizard_common.grimoire.entity.retrieval import (
 )
 
 
+def _target(cite: Citation) -> tuple[str | None, str | None, str]:
+    # Resource IDs are namespace-scoped. Web targets are identified by URL.
+    return cite.source, None if cite.source == "web" else cite.namespace_id, cite.link
+
+
 class CitationRegistry:
     def __init__(self, history: Iterable[MessageDto] = ()):
         self.turn_id = uuid4().hex
@@ -22,7 +27,7 @@ class CitationRegistry:
         self._conflicts: set[str] = set()
         # Clients resolve badges across the branch, not just the active answer.
         # Remember collisions separately; history alone never authorizes a link.
-        self._targets: dict[str, str] = {}
+        self._targets: dict[str, tuple[str | None, str | None, str]] = {}
         self.ambiguous_markers: dict[str, str] = {}
         count = 0
         for dto in history:
@@ -43,30 +48,31 @@ class CitationRegistry:
         self.next_index += 1
         return key
 
-    def _observe(self, cite: Citation) -> None:
+    def _observe(self, cite: Citation) -> bool:
         self.reserve(cite.id)
-        if (
-            cite.web_link_tokens()
-            and self._targets.setdefault(cite.id, cite.link) != cite.link
-        ):
+        # Badge lookup is shared by every source. Only rendering is web-only.
+        if len(cite.id) > WEB_REF_LIMIT or not WEB_REF_ID.fullmatch(cite.id):
+            return False
+        target = _target(cite)
+        if self._targets.setdefault(cite.id, target) != target:
             self.ambiguous_markers[format_cite_marker(cite.id)] = cite.id
+        return True
 
     def register(self, call_id: str, citations: Iterable[Citation]) -> None:
         for cite in citations:
             key = cite.id
-            self._observe(cite)
-            if not cite.web_link_tokens() or key in self._conflicts:
+            if not self._observe(cite) or key in self._conflicts:
                 continue
             existing = self._bindings.get(key)
             if existing is None:
                 self._bindings[key] = (call_id, cite.model_copy())
-            elif existing[1].link != cite.link:
+            elif _target(existing[1]) != _target(cite):
                 del self._bindings[key]
                 self._conflicts.add(key)
 
     def resolve(self, key: str) -> Citation | None:
         binding = self._bindings.get(key)
-        return binding[1] if binding else None
+        return binding[1] if binding and binding[1].web_link_tokens() else None
 
     def snapshot(self) -> dict:
         """Persist ownership, not URLs or another copy of the search results."""
