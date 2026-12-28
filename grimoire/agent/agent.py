@@ -18,6 +18,7 @@ from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 from opentelemetry import propagate, trace
 
 from wizard_common.grimoire.agent.citation_links import CitationLinks
+from wizard_common.grimoire.agent.citation_registry import CitationRegistry
 from wizard_common.grimoire.agent.loop_guard import (
     GuardAction,
     GuardDecision,
@@ -773,14 +774,21 @@ class Agent(BaseSearchableAgent):
     async def astream(
         self, trace_info: TraceInfo, agent_request: AgentRequest
     ) -> AsyncIterable[ChatResponse]:
-        links = CitationLinks(agent_request.lang)
-        async with aclosing(self._astream(trace_info, agent_request)) as stream:
+        links = CitationLinks(
+            agent_request.lang, CitationRegistry(agent_request.messages or ())
+        )
+        async with aclosing(
+            self._astream(trace_info, agent_request, links.registry)
+        ) as stream:
             async for frame in stream:
                 for response in links.process(frame):
                     yield response
 
     async def _astream(
-        self, trace_info: TraceInfo, agent_request: AgentRequest
+        self,
+        trace_info: TraceInfo,
+        agent_request: AgentRequest,
+        registry: CitationRegistry,
     ) -> AsyncIterable[ChatResponse]:
         """
         Process the agent request and yield responses as they are generated.
@@ -806,6 +814,7 @@ class Agent(BaseSearchableAgent):
             )
 
             tool_executor = self.get_tool_executor(agent_request, trace_info=trace_info)
+            tool_executor.registry = registry
             messages: list[MessageDto] = agent_request.messages or []
 
             if not messages:

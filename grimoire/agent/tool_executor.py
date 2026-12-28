@@ -6,6 +6,7 @@ from common.trace_info import TraceInfo
 from openai.types.chat import ChatCompletionAssistantMessageParam
 from opentelemetry import trace
 
+from wizard_common.grimoire.agent.citation_registry import CitationRegistry
 from wizard_common.grimoire.entity.api import (
     ChatBaseResponse,
     ChatBOSResponse,
@@ -16,7 +17,6 @@ from wizard_common.grimoire.entity.api import (
 from wizard_common.grimoire.entity.chunk import ResourceChunkRetrieval
 from wizard_common.grimoire.entity.retrieval import (
     BaseRetrieval,
-    make_citation_id,
     retrievals2prompt,
 )
 from wizard_common.grimoire.entity.tools import ToolExecutorConfig
@@ -61,13 +61,6 @@ def retrieval_wrapper(tool_call_id: str, retrievals: list[BaseRetrieval]) -> Mes
     )
 
 
-def get_citation_cnt(messages: list[MessageDto]) -> int:
-    return sum(
-        len(message.attrs.citations) if message.attrs and message.attrs.citations else 0
-        for message in messages
-    )
-
-
 def error_tool_wrapper(tool_call_id: str, error: str) -> MessageDto:
     return MessageDto.model_validate(
         {
@@ -83,6 +76,7 @@ def error_tool_wrapper(tool_call_id: str, error: str) -> MessageDto:
 
 class ToolExecutor:
     def __init__(self, config: dict[str, ToolExecutorConfig]):
+        self.registry: CitationRegistry | None = None
         self.config: dict[str, ToolExecutorConfig] = config
         self.tools: list[dict] = [config["schema"] for config in config.values()]
 
@@ -122,6 +116,7 @@ class ToolExecutor:
         trace_info: TraceInfo,
     ) -> AsyncIterable[ChatBaseResponse | MessageDto]:
         with tracer.start_as_current_span("tool_executor.astream"):
+            registry = self.registry or CitationRegistry(message_dtos)
             message: ChatCompletionAssistantMessageParam = message_dtos[-1].message
             if tool_calls := message.get("tool_calls", []):
                 for tool_call in tool_calls:
@@ -177,7 +172,6 @@ class ToolExecutor:
                             result = await func(**function_args)
                             logger.info({"result": model_dump(result)})
 
-                        current_cite_cnt: int = get_citation_cnt(message_dtos)
                         assert isinstance(result, list), (
                             f"Expected list of retrievals, got {type(result)}"
                         )
@@ -185,19 +179,14 @@ class ToolExecutor:
                             f"Expected all items to be BaseRetrieval, got {[type(r) for r in result]}"
                         )
                         sorted_retrievals = sorted(result, key=cmp)
-                        for i, r in enumerate(sorted_retrievals):
+                        for r in sorted_retrievals:
                             citation = r.to_citation()
                             line_range = (
                                 r.chunk.line_range
                                 if isinstance(r, ResourceChunkRetrieval)
                                 else None
                             )
-                            r.id = make_citation_id(
-                                current_cite_cnt + i + 1,
-                                citation.title,
-                                citation.snippet,
-                                line_range,
-                            )
+                            r.id = registry.allocate(citation, line_range)
                         message_dto: MessageDto = retrieval_wrapper(
                             tool_call_id=tool_call_id, retrievals=sorted_retrievals
                         )

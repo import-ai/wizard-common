@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
+from wizard_common.grimoire.agent.citation_registry import CitationRegistry
 from wizard_common.grimoire.entity.api import (
     ChatBaseResponse,
     ChatBOSResponse,
@@ -19,7 +20,7 @@ from wizard_common.grimoire.entity.retrieval import (
 )
 
 _BOUNDARY = re.compile(r"[{}\r\n]")
-_BODY = re.compile(WEB_REF_ID.pattern + r":[TU]")
+_BODY = re.compile(r"(" + WEB_REF_ID.pattern + r"):([TU])")
 _FRAGMENT = re.compile(r"[A-Za-z0-9-]*(?::[A-Za-z0-9-]*)?")
 
 
@@ -66,9 +67,11 @@ def _render(cite: Citation, field: str, unavailable: str) -> str:
 class CitationLinks:
     """One request-local registry; pending text never spans message boundaries."""
 
-    def __init__(self, lang: str | None = None):
+    def __init__(
+        self, lang: str | None = None, registry: CitationRegistry | None = None
+    ):
         self._unavailable = "Link unavailable" if lang == "English" else "链接不可用"
-        self._web: dict[str, str] = {}
+        self.registry = registry or CitationRegistry()
         self._assistant = False
         self._after_bang = False
         self._pending = ""
@@ -86,9 +89,7 @@ class CitationLinks:
             message = frame.message
             if message.tool_call_id:
                 if frame.attrs and frame.attrs.citations:
-                    for cite in frame.attrs.citations:
-                        for field, token in cite.web_link_tokens().items():
-                            self._web[token] = _render(cite, field, self._unavailable)
+                    self.registry.register(message.tool_call_id, frame.attrs.citations)
             elif self._assistant and message.content:
                 text = self._feed(message.content)
                 if text:
@@ -162,7 +163,12 @@ class CitationLinks:
                 pos += 1
                 continue
             pos += len(WEB_REF_SUFFIX)
-            rendered = self._web.get(data[start:pos], self._unavailable)
+            rendered = self._unavailable
+            if body and body.end() == boundary.start():
+                key, mode = body.groups()
+                if cite := self.registry.resolve(key):
+                    field = "title_ref" if mode == "T" else "url_ref"
+                    rendered = _render(cite, field, self._unavailable)
             # A Markdown link immediately following "!" becomes an image.
             after_bang = out[-1].endswith("!") if out else self._after_bang
             if after_bang and rendered.startswith("["):

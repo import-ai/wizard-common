@@ -360,3 +360,9 @@ def test_ascii_braces_are_stream_safe(mode):
         incomplete = token[:-1] + suffix
         assert render(incomplete) == render([incomplete]) == "链接不可用" + suffix
     assert render(token[:-1] + token) == "链接不可用" + f"[{label}]({URL})"
+
+
+def test_same_token_with_two_destinations_never_chooses_one():
+    other = WEB.model_copy(update={"link": "https://example.org/other"})
+    for token in WEB.web_link_tokens().values():
+        assert render([token], [WEB, other, WEB]) == "链接不可用"
