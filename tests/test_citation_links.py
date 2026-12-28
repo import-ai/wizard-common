@@ -229,3 +229,55 @@ def test_preserve_code_images_or_other_turns():
         f"```md\n{raw}\n```",
     ):
         assert render(text) == text
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "观看 [HD] 版",
+        r"观看 \[高清\] 版",
+        "Watch [HD [1080p]]",
+        r"Watch \] now",
+        r"Watch \[ now",
+    ],
+)
+def test_bracket_labels_across_deltas(label):
+    text = f"[{label}](http://C1-video) [[1]](C1-video)"
+    expected = f"[{label}]({URL}) [[1]](C1-video)"
+    assert render(text) == expected
+    for i in range(len(text) + 1):
+        assert render([text[:i], text[i:]]) == expected
+    assert render(f"[{label}](http://C99-bad)") == label
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "哈哈~~~ 推荐 ",
+        "text ~~~\n",
+        "   ~~~md\n[Sample](http://C1-video)\n   ~~~~  \n",
+        "```python\nx = 1\n````\n",
+        "~~~\nnot a close ~~~\n[Sample](http://C1-video)\n~~~\n",
+        "~~~\n~~~ trailing text\n[Sample](http://C1-video)\n~~~\n",
+    ],
+)
+def test_only_line_fences_hide_links(prefix):
+    text = prefix + "[<title>](http://C1-video)"
+    expected = prefix + f"[Yoga]({URL})"
+    assert render(text) == expected
+    assert render([text]) == expected
+
+
+@pytest.mark.parametrize("entity", ["copy", "#169", "#xA9", "amp"])
+def test_literal_entity_in_link_and_label(entity):
+    url = f"https://example.org/?q=1&{entity};=yes&lang=en"
+    cite = WEB.model_copy(update={"link": url, "title": "A &copy; B"})
+    target = url.replace(f"&{entity};", f"&amp;{entity};")
+    assert render("[<url>](http://C1-video)", [cite]) == f"[{target}]({target})"
+    assert render("[<title>](http://C1-video)", [cite]) == f"[A &amp;copy; B]({target})"
+
+
+@pytest.mark.parametrize("suffix", ["", "]"])
+def test_outer_bracket_does_not_swallow_inner_link(suffix):
+    text = "[See [<title>](http://C1-video)" + suffix
+    assert render(text) == f"[See [Yoga]({URL})" + suffix

@@ -33,8 +33,19 @@ def _valid_url(url: str) -> bool:
         return False
 
 
+def _escape_entities(text: str) -> str:
+    # CommonMark decodes character references in both labels and destinations.
+    return re.sub(
+        r"&(?=(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});)",
+        "&amp;",
+        text,
+    )
+
+
 def _escape_label(text: str) -> str:
-    return re.sub(r"([\\\[\]*_`<>~|])", r"\\\1", " ".join(text.splitlines()))
+    return re.sub(
+        r"([\\\[\]*_`<>~|])", r"\\\1", _escape_entities(" ".join(text.splitlines()))
+    )
 
 
 def _render(label: str, citation: Citation | None, unavailable: str) -> str:
@@ -52,7 +63,7 @@ def _render(label: str, citation: Citation | None, unavailable: str) -> str:
     elif label == "<url>":
         label = _escape_label(url)
     # Escape Markdown delimiters without decoding or re-encoding query parameters.
-    target = url.replace("(", r"\(").replace(")", r"\)")
+    target = _escape_entities(url).replace("(", r"\(").replace(")", r"\)")
     return f"[{label}]({target})"
 
 
@@ -62,19 +73,28 @@ class CitationLinks:
     def __init__(self, lang: str | None = None):
         self._unavailable = "Link unavailable" if lang == "English" else "链接不可用"
         self._web: dict[str, Citation] = {}
-        self._depth = 0
         self._assistant = False
+        self._reset_message()
+
+    def _reset_message(self) -> None:
+        self._depth = 0
+        self._brackets: list[int] = []
+        self._closed_label: int | None = None
+        self._target_start = 0
         self._pending = ""
         self._code = ""
         self._ticks = ""
+        self._indent = 0
+        self._at_margin = False
+        self._fenced = False
+        self._closing = False
         self._previous = ""
         self._escape_next = False
 
     def process(self, frame: ChatBaseResponse) -> Iterator[ChatBaseResponse]:
         if isinstance(frame, ChatBOSResponse):
             self._assistant = frame.role == "assistant"
-            self._previous = self._code = self._ticks = ""
-            self._escape_next = False
+            self._reset_message()
         elif isinstance(frame, ChatEOSResponse):
             if tail := self._finish():
                 yield ChatDeltaResponse.model_validate({"message": {"content": tail}})
@@ -102,18 +122,28 @@ class CitationLinks:
     def _finish(self) -> str:
         pending, self._pending = self._pending, ""
         self._depth = 0
-        label, end, target = pending[1:].partition("]")
+        label = (
+            pending[1 : self._target_start - 2]
+            if self._target_start
+            else pending[1:].removesuffix("]")
+        )
+        target = pending[self._target_start :]
+        self._target_start = 0
+        self._brackets.clear()
+        self._closed_label = None
         if label in _PLACEHOLDERS or (
             label.startswith("<") and any(p.startswith(label) for p in _PLACEHOLDERS)
         ):
             return ""
-        if end and _RESERVED.fullmatch(target.removeprefix("(")):
+        if _RESERVED.fullmatch(target):
             return label
         return pending
 
     def _complete_link(self) -> str:
         raw, self._pending = self._pending, ""
-        label, _, target = raw[1:-1].partition("](")
+        label = raw[1 : self._target_start - 2]
+        target = raw[self._target_start : -1]
+        self._target_start = 0
         if match := _MARKER_URL.fullmatch(target):
             return _render(label, self._web.get(match[1]), self._unavailable)
         if label in _PLACEHOLDERS or _RESERVED.fullmatch(target):
@@ -121,12 +151,48 @@ class CitationLinks:
         # A sentence-end citation can support multiple unrelated links.
         return raw
 
+    def _in_code(self, char: str, escaped: bool, margin: bool) -> bool:
+        """Keep inline spans separate from fences indented up to three spaces."""
+        if self._ticks and char != self._ticks[0]:
+            run, self._ticks = self._ticks, ""
+            if self._fenced:
+                self._closing = self._at_margin and run.startswith(self._code)
+            elif self._code:
+                if run == self._code:
+                    self._code = ""
+            elif self._at_margin and len(run) >= 3:
+                self._code = run
+                self._fenced = True
+            elif run[0] == "`":
+                self._code = run
+
+        if self._closing:
+            if char in "\r\n":
+                self._code = ""
+                self._fenced = False
+                self._closing = False
+            elif char not in " \t":
+                self._closing = False
+
+        if char in "`~" and (self._code or not escaped):
+            if not self._ticks:
+                self._at_margin = margin
+            if len(self._ticks) < 128:
+                self._ticks += char
+            return True
+        return bool(self._code)
+
     def _feed(self, text: str) -> str:
         out = []
         for char in text:
             escaped = self._escape_next
             self._escape_next = not escaped and char == "\\"
             previous, self._previous = self._previous, char
+            margin = self._indent <= 3
+            if char in "\r\n":
+                self._indent = 0
+            elif margin:
+                self._indent = self._indent + 1 if char == " " else 4
             if self._depth:
                 if char in "\r\n" or len(self._pending) >= 4608:
                     out.append(self._finish())
@@ -141,37 +207,38 @@ class CitationLinks:
                         out.append(self._complete_link())
                     continue
             if self._pending:
-                if self._pending.endswith("]"):
-                    if char == "(":
-                        self._pending += char
-                        self._depth = 1
-                        continue
+                start, self._closed_label = self._closed_label, None
+                if start is not None and char == "(":
+                    # An inner link wins over a surrounding or unmatched '['.
+                    out.append(self._pending[:start])
+                    self._pending = self._pending[start:] + char
+                    self._brackets.clear()
+                    self._target_start = len(self._pending)
+                    self._depth = 1
+                    continue
+                if not self._brackets:
                     if self._pending[1:-1] in _PLACEHOLDERS:
                         self._pending = self._unavailable
-                elif char not in "[\r\n" and len(self._pending) <= 513:
+                elif char not in "\r\n" and len(self._pending) <= 513:
+                    if not escaped:
+                        if char == "[":
+                            self._brackets.append(len(self._pending))
+                        elif char == "]":
+                            self._closed_label = self._brackets.pop()
                     self._pending += char
                     continue
                 out.append(self._pending)
                 self._pending = ""
+                self._brackets.clear()
 
-            # Count delimiters across deltas, including fences split by the model.
             if (
-                (self._code or not escaped)
-                and char in "`~"
-                and (not self._ticks or self._ticks[0] == char)
+                not self._in_code(char, escaped, margin)
+                and char == "["
+                and previous != "!"
+                and not escaped
             ):
-                if len(self._ticks) < 128:
-                    self._ticks += char
-                out.append(char)
-                continue
-            if self._ticks:
-                if not self._code and (self._ticks[0] == "`" or len(self._ticks) >= 3):
-                    self._code = self._ticks
-                elif self._ticks == self._code:
-                    self._code = ""
-                self._ticks = ""
-            if not self._code and char == "[" and previous != "!" and not escaped:
                 self._pending = char
+                self._brackets.append(0)
             else:
                 out.append(char)
         return "".join(out)
