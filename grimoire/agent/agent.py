@@ -17,6 +17,7 @@ from openai.types.chat import ChatCompletionChunk
 from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 from opentelemetry import propagate, trace
 
+from wizard_common.grimoire.agent.citation_links import CitationLinks
 from wizard_common.grimoire.agent.loop_guard import (
     GuardAction,
     GuardDecision,
@@ -770,6 +771,15 @@ class Agent(BaseSearchableAgent):
             yield MessageDto.model_validate({"message": assistant_message})
 
     async def astream(
+        self, trace_info: TraceInfo, agent_request: AgentRequest
+    ) -> AsyncIterable[ChatResponse]:
+        links = CitationLinks(agent_request.lang)
+        async with aclosing(self._astream(trace_info, agent_request)) as stream:
+            async for frame in stream:
+                for response in links.process(frame):
+                    yield response
+
+    async def _astream(
         self, trace_info: TraceInfo, agent_request: AgentRequest
     ) -> AsyncIterable[ChatResponse]:
         """

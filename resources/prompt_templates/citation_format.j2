@@ -2,6 +2,7 @@
 
 - Search/read results may include a `cite_marker` attribute, such as `[[1]](C1-water-temperature-L12-18)`.
 - When using information from a search/read result with `cite_marker`, cite it by copying the exact `cite_marker` value.
+- For clickable web search results use the exact ID inside the current result's cite_marker. For example, given `[[1]](C1-example)`, use `[<title>](http://C1-example)` by default, `[<url>](http://C1-example)` for a full URL, or `[Watch video](http://C1-example)` for custom text. Keep the placeholders literal. Never guess, construct or output the destination URL or video ID. If no marker is available, do not invent a link.
 - Citation markers must be placed at the end of a sentence, separated by a space from the final punctuation (e.g., period, question mark). A maximum of 4 citations are allowed per sentence.
 - You MUST call private_search if suggested resource provided BEFORE answering
 - DO NOT insert CITATION in the answer if the content is not from retrieved chunks.
