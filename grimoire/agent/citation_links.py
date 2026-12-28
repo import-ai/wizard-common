@@ -16,12 +16,14 @@ from wizard_common.grimoire.entity.retrieval import Citation, format_cite_marker
 
 _ID = re.compile(r"C[0-9]+(?:-[A-Za-z0-9-]+)?")
 # Only the citation ID namespace is reserved, not general <ref> XML.
-_PREFIX = '<ref id="C'
-_START = re.compile(re.escape(_PREFIX) + r"[0-9]")
+_HEAD = r'<ref\s+id\s*=\s*"'
+_START = re.compile(_HEAD + r"C(?=[0-9]|\Z)")
+# A delta can end between any two characters of the opening attribute.
+_PARTIAL = re.compile(r'<ref\s+(?:i|id\s*(?:=\s*"?)?)?')
 # This is a reserved wire token, not general XML. No arbitrary attributes or URLs.
 _REF = re.compile(
-    r'<ref id="(?P<key>[^"<>]+)"'
-    r'(?: +type="(?P<kind>title|url)"| +text="(?P<label>[^"<>]+)")? */>'
+    _HEAD + r'(?P<key>[^"<>]+)"'
+    r'(?:\s+type\s*=\s*"(?P<kind>title|url)"|\s+text\s*=\s*"(?P<label>[^"<>\r\n]+)")?\s*/>'
 )
 _MAX_TOKEN = 512
 
@@ -85,7 +87,11 @@ def render_markdown(ref: Reference, cite: Citation | None, unavailable: str) -> 
     if ref.kind == "cite":
         return format_cite_marker(ref.key)
     label = (cite.title or "").strip() if ref.kind == "title" else ref.label
-    if not label or (ref.kind == "text" and _address(label)):
+    # Only replace an entire address, not a title discussing a website.
+    address_title = ref.kind == "title" and re.fullmatch(
+        r"(?i)(?:https?://|//|www\.)\S+", label
+    )
+    if not label or address_title or (ref.kind == "text" and _address(label)):
         label = cite.link
     target = _escape_entities(cite.link).replace("(", r"\(").replace(")", r"\)")
     return f"[{_escape_label(label)}]({target})"
@@ -132,9 +138,18 @@ class CitationLinks:
                 )
         yield frame
 
+    def _invalid(self, token: str) -> str:
+        # A broken token must not consume prose on following lines.
+        head = _START.match(token)
+        if not head:
+            return token
+        rest = token[head.end() :]
+        newline = re.search(r"[\r\n]", rest)
+        return self._unavailable + (rest[newline.start() :] if newline else "")
+
     def _finish(self) -> str:
         tail, self._pending = self._pending, ""
-        return self._unavailable if tail.startswith(_PREFIX) else tail
+        return self._invalid(tail)
 
     def _feed(self, text: str) -> str:
         data = self._pending + text
@@ -144,9 +159,11 @@ class CitationLinks:
         while (start := data.find("<", pos)) >= 0:
             if start > pos:
                 out.append(data[pos:start])
-            if not _START.match(data, start):
-                if len(data) - start <= len(_PREFIX) and _PREFIX.startswith(
-                    data[start:]
+            limit = min(len(data), start + _MAX_TOKEN)
+            head = _START.match(data, start, limit)
+            if not head:
+                if len(data) - start < _MAX_TOKEN and (
+                    "<ref".startswith(data[start:]) or _PARTIAL.fullmatch(data, start)
                 ):
                     self._pending = data[start:]
                     return "".join(out)
@@ -154,15 +171,14 @@ class CitationLinks:
                 pos = start + 1
                 continue
             # Bound lookahead even when a model never terminates the token.
-            end = start + len(_PREFIX)
-            limit = min(len(data), start + _MAX_TOKEN)
-            while end < limit and data[end] not in "<>\r\n":
+            end = head.end()
+            while end < limit and data[end] not in "<>":
                 end += 1
             if end == len(data) and end - start < _MAX_TOKEN:
                 self._pending = data[start:]
                 return "".join(out)
             if end == limit or data[end] != ">":
-                out.append(self._unavailable)
+                out.append(self._invalid(data[start:end]))
                 pos = end
                 continue
             pos = end + 1

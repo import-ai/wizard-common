@@ -272,3 +272,47 @@ def test_tool_titles_are_not_model_supplied_addresses(title):
     assert token in cite.to_prompt()
     assert render(token, [cite]) == f"[{title}]({URL})"
     assert render(token, []) == "链接不可用"
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "https://example.org/WRONG",
+        "  HTTP://example.org/WRONG  ",
+        "//example.org/a",
+        "www.example.org/a",
+    ],
+)
+def test_address_only_title_displays_verified_link(title):
+    cite = WEB.model_copy(update={"title": title})
+    assert render('<ref id="C1-video" type="title"/>', [cite]) == f"[{URL}]({URL})"
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ('<ref  id="C1-video" type="title"/>', f"[Yoga]({URL})"),
+        ('<ref\tid = "C1-video"  type = "url" />', f"[{URL}]({URL})"),
+        ('<ref\n id="C1-video"\n text = "Watch  now"\n/>', f"[Watch  now]({URL})"),
+        ('<ref  id="C1-video" />', "[[1]](C1-video)"),
+        ('<ref  id = "C99-missing" type="title"/>', "链接不可用"),
+        ('<ref   id = "C1-', "链接不可用"),
+        ('<ref  name="source">note</ref>', '<ref  name="source">note</ref>'),
+        ('<ref  id = "Chapter"/>', '<ref  id = "Chapter"/>'),
+    ],
+)
+def test_reference_spacing_at_every_boundary(token, expected):
+    for split in range(len(token) + 1):
+        assert render([token[:split], token[split:]]) == expected
+    assert render(token) == expected
+
+
+def test_incomplete_multiline_reference_does_not_swallow_next_paragraph():
+    text = '<ref  id="C1-\n下一段正文。\n<ref id="C1-video" type="title"/>'
+    expected = f"链接不可用\n下一段正文。\n[Yoga]({URL})"
+    assert render(text) == render([text]) == expected
+    assert render(['<ref id="C1-\n正文']) == "链接不可用\n正文"
+
+
+def test_unknown_multiline_reference_hides_the_whole_token():
+    assert render('<ref\n id="C99-missing"\n type="title" />') == "链接不可用"
