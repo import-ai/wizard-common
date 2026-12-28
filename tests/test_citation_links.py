@@ -366,3 +366,53 @@ def test_same_token_with_two_destinations_never_chooses_one():
     other = WEB.model_copy(update={"link": "https://example.org/other"})
     for token in WEB.web_link_tokens().values():
         assert render([token], [WEB, other, WEB]) == "链接不可用"
+
+
+@pytest.mark.parametrize("mode", ["legacy", "resume", "conflict", "same", "fresh"])
+def test_duplicate_history_does_not_send_clients_to_the_first_match(mode):
+    from wizard_common.grimoire.agent.citation_registry import CitationRegistry
+    from wizard_common.grimoire.entity.api import MessageDto
+
+    old = WEB.model_copy(update={"link": "https://example.org/old"})
+    current = WEB if mode != "same" else old
+    history = [
+        MessageDto.model_validate(
+            {
+                "message": {"role": "tool", "tool_call_id": call},
+                "attrs": {"citations": [cite]},
+            }
+        )
+        for call, cite in [("old", old), ("current", current)]
+    ]
+    registry = CitationRegistry(history)
+    if mode == "conflict":
+        registry.register("old", [old])
+    if mode != "fresh":
+        registry.register("current", [current])
+    if mode == "resume":
+        saved = registry.snapshot()
+        registry = CitationRegistry(history)
+        registry.restore(saved, history, resume=True)
+
+    marker = "[[1]](C1-video)"
+    text = "{{ref:C1-video:T}} " + marker + " [[2]](C2-other) end"
+    if mode in ("fresh", "conflict"):
+        expected = "链接不可用 〔1〕"
+    elif mode == "same":
+        expected = f"[Yoga]({old.link}) {marker}"
+    else:
+        expected = f"[Yoga]({URL}) [1]({URL})"
+    for i in range(len(text) + 1):
+        links = CitationLinks(registry=registry)
+        output = "".join(
+            item.message.content or ""
+            for frame in [
+                ChatBOSResponse(role="assistant"),
+                delta(text[:i]),
+                delta(text[i:]),
+                ChatEOSResponse(),
+            ]
+            for item in links.process(frame)
+            if isinstance(item, ChatDeltaResponse)
+        )
+        assert output == expected + " [[2]](C2-other) end"

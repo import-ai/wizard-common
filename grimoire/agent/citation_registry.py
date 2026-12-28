@@ -6,8 +6,10 @@ from uuid import uuid4
 from wizard_common.grimoire.entity.api import MessageDto
 from wizard_common.grimoire.entity.retrieval import (
     CITATION_ID_PATTERN,
+    WEB_REF_ID,
     WEB_REF_LIMIT,
     Citation,
+    format_cite_marker,
     make_citation_id,
 )
 
@@ -18,12 +20,16 @@ class CitationRegistry:
         self.next_index = 1
         self._bindings: dict[str, tuple[str, Citation]] = {}
         self._conflicts: set[str] = set()
+        # Clients resolve badges across the branch, not just the active answer.
+        # Remember collisions separately; history alone never authorizes a link.
+        self._targets: dict[str, str] = {}
+        self.ambiguous_markers: dict[str, str] = {}
         count = 0
         for dto in history:
             if dto.attrs and dto.attrs.citations:
                 for cite in dto.attrs.citations:
                     count += 1
-                    self.reserve(cite.id)
+                    self._observe(cite)
         # Older histories also contain unnumbered citations.
         self.next_index = max(self.next_index, count + 1)
 
@@ -37,10 +43,18 @@ class CitationRegistry:
         self.next_index += 1
         return key
 
+    def _observe(self, cite: Citation) -> None:
+        self.reserve(cite.id)
+        if (
+            cite.web_link_tokens()
+            and self._targets.setdefault(cite.id, cite.link) != cite.link
+        ):
+            self.ambiguous_markers[format_cite_marker(cite.id)] = cite.id
+
     def register(self, call_id: str, citations: Iterable[Citation]) -> None:
         for cite in citations:
             key = cite.id
-            self.reserve(key)
+            self._observe(cite)
             if not cite.web_link_tokens() or key in self._conflicts:
                 continue
             existing = self._bindings.get(key)
@@ -62,6 +76,7 @@ class CitationRegistry:
             "next_index": self.next_index,
             "bindings": {key: call for key, (call, _) in self._bindings.items()},
             "conflicts": sorted(self._conflicts),
+            "ambiguous": sorted(self.ambiguous_markers.values()),
         }
 
     def restore(
@@ -90,6 +105,14 @@ class CitationRegistry:
             and all(isinstance(v, str) for v in conflicts)
         ):
             return
+        ambiguous = state.get("ambiguous", [])
+        if not isinstance(ambiguous, list) or not all(
+            isinstance(k, str) for k in ambiguous
+        ):
+            return
+        for key in conflicts + ambiguous:
+            if len(key) <= WEB_REF_LIMIT and WEB_REF_ID.fullmatch(key):
+                self.ambiguous_markers[format_cite_marker(key)] = key
         self.turn_id = turn
         self._conflicts.update(conflicts)
         for key in (*bindings, *conflicts):

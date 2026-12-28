@@ -19,6 +19,7 @@ from wizard_common.grimoire.entity.retrieval import (
     Citation,
 )
 
+_TOKEN_START = re.compile(r"[{\[]")
 _BOUNDARY = re.compile(r"[{}\r\n]")
 _BODY = re.compile(r"(" + WEB_REF_ID.pattern + r"):([TU])")
 _FRAGMENT = re.compile(r"[A-Za-z0-9-]*(?::[A-Za-z0-9-]*)?")
@@ -54,10 +55,10 @@ def _escape_label(text: str) -> str:
     )
 
 
-def _render(cite: Citation, field: str, unavailable: str) -> str:
+def _render(cite: Citation, label: str, unavailable: str) -> str:
     if not _valid_url(cite.link):
         return unavailable
-    label = (cite.title or "").strip() if field == "title_ref" else cite.link
+    label = label.strip()
     if not label or re.fullmatch(r"(?i)(?:https?://|//|www\.)\S+", label):
         label = cite.link
     target = _escape_entities(cite.link).replace("(", r"\(").replace(")", r"\)")
@@ -121,10 +122,39 @@ class CitationLinks:
         data, self._pending = self._pending + text, ""
         out = []
         pos = 0
-        while (start := data.find("{", pos)) >= 0:
+        markers = self.registry.ambiguous_markers
+        while pos < len(data):
+            if markers:
+                match = _TOKEN_START.search(data, pos)
+                start = match.start() if match else -1
+            else:
+                start = data.find("{", pos)
+            if start < 0:
+                break
             if start > pos:
                 out.append(data[pos:start])
             candidate = data[start : start + WEB_REF_LIMIT]
+            if candidate.startswith("["):
+                # Match only known, canonical conflicting badges. Never use a
+                # branch-wide first match as the destination of a restored ID.
+                for marker, key in markers.items():
+                    if data.startswith(marker, start):
+                        number = marker[2 : marker.index("]")]
+                        fallback = f"〔{number}〕"
+                        cite = self.registry.resolve(key)
+                        rendered = _render(cite, number, fallback) if cite else fallback
+                        self._append_link(out, rendered)
+                        pos = start + len(marker)
+                        break
+                    if len(data) - start < len(marker) and marker.startswith(
+                        data[start:]
+                    ):
+                        self._pending = data[start:]
+                        return "".join(out)
+                else:
+                    out.append("[")
+                    pos = start + 1
+                continue
             if not candidate.startswith(WEB_REF_PREFIX):
                 if WEB_REF_PREFIX.startswith(candidate):
                     self._pending = candidate
@@ -167,12 +197,15 @@ class CitationLinks:
             if body and body.end() == boundary.start():
                 key, mode = body.groups()
                 if cite := self.registry.resolve(key):
-                    field = "title_ref" if mode == "T" else "url_ref"
-                    rendered = _render(cite, field, self._unavailable)
-            # A Markdown link immediately following "!" becomes an image.
-            after_bang = out[-1].endswith("!") if out else self._after_bang
-            if after_bang and rendered.startswith("["):
-                out.append(" ")
-            out.append(rendered)
+                    label = (cite.title or "") if mode == "T" else cite.link
+                    rendered = _render(cite, label, self._unavailable)
+            self._append_link(out, rendered)
         out.append(data[pos:])
         return "".join(out)
+
+    def _append_link(self, out: list[str], rendered: str) -> None:
+        # A Markdown link immediately following "!" becomes an image.
+        after_bang = out[-1].endswith("!") if out else self._after_bang
+        if after_bang and rendered.startswith("["):
+            out.append(" ")
+        out.append(rendered)
