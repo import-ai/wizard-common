@@ -85,7 +85,7 @@ def render_markdown(ref: Reference, cite: Citation | None, unavailable: str) -> 
     if ref.kind == "cite":
         return format_cite_marker(ref.key)
     label = (cite.title or "").strip() if ref.kind == "title" else ref.label
-    if not label or _address(label):
+    if not label or (ref.kind == "text" and _address(label)):
         label = cite.link
     target = _escape_entities(cite.link).replace("(", r"\(").replace(")", r"\)")
     return f"[{_escape_label(label)}]({target})"

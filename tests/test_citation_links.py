@@ -260,3 +260,15 @@ def test_exclamation_before_reference_does_not_create_markdown_image(bang):
         render("Try it![image](https://example.org)")
         == "Try it![image](https://example.org)"
     )
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["如何访问 www.example.org？", "Guide to https://example.org", "mailto: 使用说明"],
+)
+def test_tool_titles_are_not_model_supplied_addresses(title):
+    cite = WEB.model_copy(update={"title": title})
+    token = '<ref id="C1-video" type="title"/>'
+    assert token in cite.to_prompt()
+    assert render(token, [cite]) == f"[{title}]({URL})"
+    assert render(token, []) == "链接不可用"
