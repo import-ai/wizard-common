@@ -281,3 +281,47 @@ def test_literal_entity_in_link_and_label(entity):
 def test_outer_bracket_does_not_swallow_inner_link(suffix):
     text = "[See [<title>](http://C1-video)" + suffix
     assert render(text) == f"[See [Yoga]({URL})" + suffix
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "https://example.org/WRONG",
+        " HTTP://example.org/wrong ",
+        "www.example.org/wrong",
+        "<https://example.org/wrong>",
+        "**https://example.org/wrong**",
+        "https&#58;//example.org/wrong",
+        "Watch https://example.org/wrong",
+        "//example.org/wrong",
+    ],
+)
+def test_url_labels_never_supply_the_displayed_destination(label):
+    text = f"[{label}](http://C1-video)"
+    for i in range(len(text) + 1):
+        assert render([text[:i], text[i:]]) == f"[{URL}]({URL})"
+    assert render(f"[{label}](http://C99-unknown)") == "链接不可用"
+    assert render(text, [WEB.model_copy(update={"link": ""})]) == "链接不可用"
+    assert render(text[:-1]) == "链接不可用"
+
+
+@pytest.mark.parametrize("label", ["<title>", "<url>"])
+def test_url_title_cannot_restore_a_missing_link(label):
+    cite = WEB.model_copy(update={"title": "https://example.org/WRONG"})
+    text = f"[{label}](http://C1-video)"
+    assert render(text, [cite]) == f"[{URL}]({URL})"
+    assert (
+        render(text, [cite.model_copy(update={"link": "javascript:bad"})])
+        == "链接不可用"
+    )
+
+
+def test_plain_labels_and_unrelated_markdown_keep_their_meaning():
+    assert render("[Watch HD](http://C1-video)") == f"[Watch HD]({URL})"
+    assert render("[Watch HD](http://C99-unknown)") == "Watch HD"
+    direct = "[https://example.org](https://example.org) [[1]](C1-video)"
+    assert render(direct) == direct
+    assert (
+        render("`[https://wrong.example](http://C99-bad)`")
+        == "`[https://wrong.example](http://C99-bad)`"
+    )

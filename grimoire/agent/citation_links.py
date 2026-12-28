@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterator
+from html import unescape
 from urllib.parse import urlsplit
 
 from wizard_common.grimoire.entity.api import (
@@ -48,19 +49,33 @@ def _escape_label(text: str) -> str:
     )
 
 
-def _render(label: str, citation: Citation | None, unavailable: str) -> str:
-    if not citation or not _valid_url(citation.link):
-        if label not in _PLACEHOLDERS:
-            return label
-        return (
-            _escape_label((citation.title or "").strip() or unavailable)
-            if citation
-            else unavailable
+def _has_address(text: str) -> bool:
+    # A plain fallback can become a link again through Markdown autolinking.
+    # Normalize only for detection; never use this string as a destination.
+    visible = unescape(text.replace("\\", ""))
+    return bool(
+        re.search(
+            r"(?i)(?:\b[a-z][a-z0-9+.-]{0,31}://|(?<!\w)//|\bwww\.|\bmailto:|\b[\w.+-]+@[\w.-]+\.\w+)",
+            visible,
         )
+    )
+
+
+def _render(label: str, citation: Citation | None, unavailable: str) -> str:
+    title = (citation.title or "").strip() if citation else ""
+    if not citation or not _valid_url(citation.link):
+        if label in _PLACEHOLDERS:
+            return (
+                unavailable
+                if not title or _has_address(title)
+                else _escape_label(title)
+            )
+        return unavailable if _has_address(label) else label
+
     url = citation.link
     if label == "<title>":
-        label = _escape_label((citation.title or "").strip() or url)
-    elif label == "<url>":
+        label = _escape_label(title if title and not _has_address(title) else url)
+    elif label == "<url>" or _has_address(label):
         label = _escape_label(url)
     # Escape Markdown delimiters without decoding or re-encoding query parameters.
     target = _escape_entities(url).replace("(", r"\(").replace(")", r"\)")
@@ -136,7 +151,7 @@ class CitationLinks:
         ):
             return ""
         if _RESERVED.fullmatch(target):
-            return label
+            return _render(label, None, self._unavailable)
         return pending
 
     def _complete_link(self) -> str:
