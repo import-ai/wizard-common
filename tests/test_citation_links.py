@@ -303,3 +303,40 @@ def test_random_stream_partitions():
         expected = "".join(s for _, s in sequence)
         cuts = sorted([0, len(text), *rng.choices(range(len(text)), k=25)])
         assert render([text[i:j] for i, j in zip(cuts, cuts[1:])]) == expected
+
+
+@pytest.mark.parametrize("kind", ["T", "U"])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "，建议每天练习 10 分钟。 [[1]](C1-video)",
+        " [[1]](C1-video) ",
+        "Next sentence.",
+        "正文有一个右括号】不能当作引用结束符。",
+        "[Home](https://example.org/guide)",
+    ],
+)
+def test_missing_closer_preserves_inline_content(kind, suffix):
+    broken = f"【ref:C1-video:{kind}"
+    token = "【ref:C1-video:T】"
+    for tail, rendered in [("", ""), (token, f"[Yoga]({URL})")]:
+        text = broken + suffix + tail
+        expected = "链接不可用" + suffix + rendered
+        for split in range(len(text) + 1):
+            assert render([text[:split], text[split:]]) == expected
+        assert render(text) == expected
+
+
+def test_broken_token_releases_prose_without_waiting_for_eos():
+    links = CitationLinks()
+    assert links._feed("【ref:C1-video:T") == ""
+    assert links._feed("，建议练习。") == "链接不可用，建议练习。"
+    assert not links._pending
+
+
+def test_incomplete_id_preserves_trailing_prose():
+    token = "【ref:C1-video:T】"
+    for end in range(len(WEB_REF_PREFIX), len(token)):
+        for suffix in ["，正文。", " [[1]](C1-video)", "[Home](https://example.org)"]:
+            text = token[:end] + suffix
+            assert render(text) == render([text]) == "链接不可用" + suffix

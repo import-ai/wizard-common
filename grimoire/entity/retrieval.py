@@ -10,6 +10,7 @@ from pypinyin import lazy_pinyin
 
 WEB_REF_PREFIX = "【ref:"
 WEB_REF_LIMIT = 96
+WEB_REF_ID = re.compile(r"C[0-9]+(?:-[A-Za-z0-9-]+)?")
 CITATION_ID_PATTERN = re.compile(r"^C(\d+)(?:-|$)")
 HAN_PATTERN = re.compile(r"[\u4e00-\u9fff]+")
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
@@ -179,9 +180,7 @@ class Citation(PromptCite):
 
     def web_link_tokens(self) -> dict[str, str]:
         """The search prompt and the stream registry share the same wire keys."""
-        if self.source != "web" or not re.fullmatch(
-            r"C[0-9]+(?:-[A-Za-z0-9-]+)?", self.id
-        ):
+        if self.source != "web" or not WEB_REF_ID.fullmatch(self.id):
             return {}
         prefix = WEB_REF_PREFIX + self.id
         if len(prefix) + len(":T】") > WEB_REF_LIMIT:

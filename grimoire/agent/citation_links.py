@@ -11,10 +11,14 @@ from wizard_common.grimoire.entity.api import (
     ChatEOSResponse,
 )
 from wizard_common.grimoire.entity.retrieval import (
+    WEB_REF_ID,
     WEB_REF_LIMIT,
     WEB_REF_PREFIX,
     Citation,
 )
+
+_BODY = re.compile(WEB_REF_ID.pattern + r":[TU]")
+_FRAGMENT = re.compile(r"[A-Za-z0-9-]*(?::[A-Za-z0-9-]*)?")
 
 
 def _valid_url(url: str) -> bool:
@@ -98,9 +102,15 @@ class CitationLinks:
                 )
         yield frame
 
+    def _recover(self, fragment: str) -> str:
+        # With no closing delimiter, discard only the token-shaped prefix.
+        match = _FRAGMENT.match(fragment, len(WEB_REF_PREFIX))
+        assert match is not None
+        return self._unavailable + fragment[match.end() :]
+
     def _finish(self) -> str:
         tail, self._pending = self._pending, ""
-        return self._unavailable if tail.startswith(WEB_REF_PREFIX) else tail
+        return self._recover(tail) if tail.startswith(WEB_REF_PREFIX) else tail
 
     def _feed(self, text: str) -> str:
         data, self._pending = self._pending + text, ""
@@ -118,18 +128,26 @@ class CitationLinks:
                 pos = start + 1
                 continue
 
+            # After the mode, the only legal next character is the closer.
+            # Leave all following prose in the input, even across deltas.
+            body = _BODY.match(candidate, len(WEB_REF_PREFIX))
+            if body and body.end() < len(candidate) and candidate[body.end()] != "】":
+                out.append(self._unavailable)
+                pos = start + body.end()
+                continue
+
             # Never consume a line break or the start of another token.
             boundary = re.search(r"[】【\r\n]", candidate[1:])
             if not boundary:
                 if len(candidate) < WEB_REF_LIMIT:
                     self._pending = candidate
                     return "".join(out)
-                out.append(self._unavailable)
+                out.append(self._recover(candidate))
                 pos = start + WEB_REF_LIMIT
                 continue
             pos = start + 1 + boundary.start()
             if data[pos] != "】":
-                out.append(self._unavailable)
+                out.append(self._recover(data[start:pos]))
                 continue
             pos += 1
             rendered = self._web.get(data[start:pos], self._unavailable)
