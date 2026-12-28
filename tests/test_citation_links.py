@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from wizard_common.grimoire.agent.citation_links import CitationLinks
@@ -6,7 +8,11 @@ from wizard_common.grimoire.entity.api import (
     ChatDeltaResponse,
     ChatEOSResponse,
 )
-from wizard_common.grimoire.entity.retrieval import Citation
+from wizard_common.grimoire.entity.retrieval import (
+    WEB_REF_LIMIT,
+    WEB_REF_PREFIX,
+    Citation,
+)
 
 URL = "https://example.org/watch/BV11auGzHEyC?p=2&t=90%2B1#video"
 WEB = Citation(id="C1-video", source="web", title="Yoga", link=URL)
@@ -89,14 +95,17 @@ def test_complete_direct_link_is_emitted_without_waiting_for_a_marker():
 def test_copy_tool_tokens_across_all_chunk_boundaries():
     ten = Citation(id="C10-yoga", source="web", link="https://example.org/BV19o67BBE33")
     four = Citation(
-        id="C4-watch", source="web", link="https://example.org/7621188255283671910"
+        id="C4-watch",
+        source="web",
+        title="Watch",
+        link="https://example.org/7621188255283671910",
     )
     refs = [WEB, ten, four]
-    title = '<ref id="C1-video" type="title"/>'
-    address = '<ref id="C10-yoga" type="url"/>'
+    title = "【ref:C1-video:T】"
+    address = "【ref:C10-yoga:U】"
     assert title in WEB.to_prompt() and address in ten.to_prompt()
     assert URL not in WEB.to_prompt()
-    text = f'See {title} [[1]](C1-video) {address} <ref id="C10-yoga"/> <ref id="C4-watch" text="Watch"/> [[4]](C4-watch)'
+    text = f"See {title} [[1]](C1-video) {address} [[10]](C10-yoga) 【ref:C4-watch:T】 [[4]](C4-watch)"
     expected = f"See [Yoga]({URL}) [[1]](C1-video) [{ten.link}]({ten.link}) [[10]](C10-yoga) [Watch]({four.link}) [[4]](C4-watch)"
     for split in range(len(text) + 1):
         assert render([text[:split], text[split:]], refs) == expected
@@ -115,37 +124,7 @@ def test_copy_tool_tokens_across_all_chunk_boundaries():
     ],
 )
 def test_surrounding_markdown_is_not_parsed(prefix):
-    text = prefix + '<ref id="C1-video" text="Watch [HD] &quot;now&quot;"/>'
-    assert render(text) == prefix + rf'[Watch \[HD\] "now"]({URL})'
-
-
-@pytest.mark.parametrize(
-    "label", ["Python // 运算符教程", "初级 // 进阶", "Watch", "中文", "A / B"]
-)
-def test_human_labels_are_not_addresses(label):
-    assert render(f'<ref id="C1-video" text="{label}"/>') == f"[{label}]({URL})"
-    assert (
-        render(
-            '<ref id="C1-video" type="title"/>',
-            [WEB.model_copy(update={"title": label})],
-        )
-        == f"[{label}]({URL})"
-    )
-    assert render(f'<ref id="C99-missing" text="{label}"/>') == label
-
-
-@pytest.mark.parametrize(
-    "label",
-    [
-        "https://example.org/WRONG",
-        "www.example.org",
-        "//example.org/a",
-        "https&#58;//example.org/wrong",
-    ],
-)
-def test_address_labels_use_verified_targets_only(label):
-    assert render(f'<ref id="C1-video" text="{label}"/>') == f"[{URL}]({URL})"
-    assert render(f'<ref id="C99-bad" text="{label}"/>') == "链接不可用"
+    assert render(prefix + "【ref:C1-video:T】") == prefix + f"[Yoga]({URL})"
 
 
 @pytest.mark.parametrize(
@@ -162,15 +141,13 @@ def test_address_labels_use_verified_targets_only(label):
 )
 def test_invalid_targets_do_not_link(target):
     assert (
-        render(
-            '<ref id="C1-video" type="url"/>', [WEB.model_copy(update={"link": target})]
-        )
+        render("【ref:C1-video:U】", [WEB.model_copy(update={"link": target})])
         == "链接不可用"
     )
 
 
 def test_no_history_or_private_target():
-    text = '<ref id="C1-video" type="title"/>'
+    text = "【ref:C1-video:T】"
     assert render(text) == f"[Yoga]({URL})"
     private = WEB.model_copy(update={"source": "share"})
     assert "title_ref" not in private.to_prompt()
@@ -182,23 +159,17 @@ def test_no_history_or_private_target():
 @pytest.mark.parametrize(
     "bad",
     [
-        '<ref id="C99-bad"/>',
-        '<ref id="C1-video" type="wrong"/>',
-        '<ref id="C1-video" href="https://wrong"/>',
-        '<ref id="C1-',
-        '<ref id="C1-xxx">',
+        "【ref:C99-bad:T】",
+        "【ref:C1-video:X】",
+        "【ref:C1-video:Watch】",
+        "【ref:C1-video:https://example.org/WRONG】",
+        "【ref:C1-video: T】",
+        "【ref:C1-",
+        "【ref:】",
     ],
 )
-def test_bad_markers_and_interrupted_streams(bad):
-    assert render(bad) == "链接不可用"
-    assert render([bad]) == "链接不可用"
-
-
-def test_recover_after_oversized_or_unterminated_marker():
-    valid = '<ref id="C1-video" type="title"/>'
-    for broken in ('<ref id="oops" ', "<ref " + "x" * 1000):
-        assert render(broken + valid).endswith(f"[Yoga]({URL})")
-        assert render([broken + valid]) == render(broken + valid)
+def test_only_exact_registered_tokens_resolve(bad):
+    assert render(bad) == render([bad]) == "链接不可用"
 
 
 def test_escaping():
@@ -209,7 +180,7 @@ def test_escaping():
         }
     )
     assert (
-        render('<ref id="C1-video" type="title"/>', [cite])
+        render("【ref:C1-video:T】", [cite])
         == r"[A \[test\] \*B\*](https://example.org/a\(b\)?q=1&amp;copy;=yes&lang=en)"
     )
 
@@ -218,11 +189,11 @@ def test_non_content_and_partial_deltas():
     links = CitationLinks("English")
     for role in ("user", "system", "tool"):
         list(links.process(ChatBOSResponse(role=role)))
-        frame = delta('<ref id="C1-video"/>')
+        frame = delta("【ref:C1-video:T】")
         assert list(links.process(frame)) == [frame]
     list(links.process(ChatBOSResponse(role="assistant")))
-    assert list(links.process(delta("Hello <re"))) == [delta("Hello ")]
-    frame = delta('f id="C', reasoning_content="think")
+    assert list(links.process(delta("Hello 【re"))) == [delta("Hello ")]
+    frame = delta("f:C", reasoning_content="think")
     assert list(links.process(frame))[0].message.reasoning_content == "think"
     assert list(links.process(ChatEOSResponse())) == [
         delta("Link unavailable"),
@@ -236,6 +207,8 @@ def test_non_content_and_partial_deltas():
     [
         '示例：`<ref name="source">文献</ref>`',
         '<ref id="xxx">',
+        '<ref id="C1-video" text="Custom"/>',
+        "【瑜伽】 【reference】 【ref",
         '<ref id="chapter">ordinary XML</ref>',
         '<ref id="Chapter">ordinary XML</ref>',
         "<ref 是什么？请看下面这段说明。",
@@ -248,18 +221,14 @@ def test_non_protocol_text_is_preserved(text, citations):
     assert render(text, citations) == text
 
 
-@pytest.mark.parametrize("bang", ["!", '<ref id="C99" text="!"/>'])
-def test_exclamation_before_reference_does_not_create_markdown_image(bang):
-    text = f'Try it{bang}<ref id="C1-video" type="title"/>'
+def test_exclamation_before_reference_does_not_create_markdown_image():
+    text = "Try it!【ref:C1-video:T】"
     expected = f"Try it! [Yoga]({URL})"
     for split in range(len(text) + 1):
         assert render([text[:split], text[split:]]) == expected
     assert render(text) == expected
-    assert render('Try it!<ref id="C9" text="Watch"/>') == "Try it!Watch"
-    assert (
-        render("Try it![image](https://example.org)")
-        == "Try it![image](https://example.org)"
-    )
+    image = "Try it![image](https://example.org)"
+    assert render(image) == image
 
 
 @pytest.mark.parametrize(
@@ -268,7 +237,7 @@ def test_exclamation_before_reference_does_not_create_markdown_image(bang):
 )
 def test_tool_titles_are_not_model_supplied_addresses(title):
     cite = WEB.model_copy(update={"title": title})
-    token = '<ref id="C1-video" type="title"/>'
+    token = "【ref:C1-video:T】"
     assert token in cite.to_prompt()
     assert render(token, [cite]) == f"[{title}]({URL})"
     assert render(token, []) == "链接不可用"
@@ -285,34 +254,52 @@ def test_tool_titles_are_not_model_supplied_addresses(title):
 )
 def test_address_only_title_displays_verified_link(title):
     cite = WEB.model_copy(update={"title": title})
-    assert render('<ref id="C1-video" type="title"/>', [cite]) == f"[{URL}]({URL})"
+    assert render("【ref:C1-video:T】", [cite]) == f"[{URL}]({URL})"
 
 
-@pytest.mark.parametrize(
-    ("token", "expected"),
-    [
-        ('<ref  id="C1-video" type="title"/>', f"[Yoga]({URL})"),
-        ('<ref\tid = "C1-video"  type = "url" />', f"[{URL}]({URL})"),
-        ('<ref\n id="C1-video"\n text = "Watch  now"\n/>', f"[Watch  now]({URL})"),
-        ('<ref  id="C1-video" />', "[[1]](C1-video)"),
-        ('<ref  id = "C99-missing" type="title"/>', "链接不可用"),
-        ('<ref   id = "C1-', "链接不可用"),
-        ('<ref  name="source">note</ref>', '<ref  name="source">note</ref>'),
-        ('<ref  id = "Chapter"/>', '<ref  id = "Chapter"/>'),
-    ],
-)
-def test_reference_spacing_at_every_boundary(token, expected):
-    for split in range(len(token) + 1):
-        assert render([token[:split], token[split:]]) == expected
-    assert render(token) == expected
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"])
+def test_cutoff_never_consumes_the_next_line(newline):
+    token = "【ref:C1-video:T】"
+    prose = newline + "建议练习时长 > 10 分钟。" + newline + "> 不要勉强。"
+    for end in range(len(WEB_REF_PREFIX), len(token)):
+        broken = token[:end]
+        assert render(broken) == "链接不可用"
+        assert render(broken + prose + token) == f"链接不可用{prose}[Yoga]({URL})"
 
 
-def test_incomplete_multiline_reference_does_not_swallow_next_paragraph():
-    text = '<ref  id="C1-\n下一段正文。\n<ref id="C1-video" type="title"/>'
-    expected = f"链接不可用\n下一段正文。\n[Yoga]({URL})"
-    assert render(text) == render([text]) == expected
-    assert render(['<ref id="C1-\n正文']) == "链接不可用\n正文"
+def test_oversized_and_interrupted_tokens_are_bounded():
+    links = CitationLinks()
+    assert (
+        links._feed(WEB_REF_PREFIX + "x" * (WEB_REF_LIMIT - len(WEB_REF_PREFIX)))
+        == "链接不可用"
+    )
+    assert not links._pending
+    assert render("【ref:C1-【ref:C1-video:T】") == f"链接不可用[Yoga]({URL})"
+    long_id = WEB.model_copy(update={"id": "C1-" + "a" * WEB_REF_LIMIT})
+    assert "title_ref" not in long_id.to_prompt()
 
 
-def test_unknown_multiline_reference_hides_the_whole_token():
-    assert render('<ref\n id="C99-missing"\n type="title" />') == "链接不可用"
+def test_random_stream_partitions():
+    rng = random.Random(3503)
+    samples = [
+        ("【ref:C1-video:T】", f"[Yoga]({URL})"),
+        ("【ref:C1-video:U】", f"[{URL}]({URL})"),
+        ("【ref:C1-missing:T】", "链接不可用"),
+        ("【ref:C1-\n> next", "链接不可用\n> next"),
+        ("【ref:C1-video:Custom】", "链接不可用"),
+    ]
+    for plain in [
+        "【推荐】",
+        "普通文字",
+        "[Home](https://example.com/)",
+        "[[1]](C1-video)",
+        "【re",
+        " <ref /> ",
+    ]:
+        samples.append((plain, plain))
+    for _ in range(100):
+        sequence = rng.choices(samples, k=12)
+        text = "".join(s for s, _ in sequence)
+        expected = "".join(s for _, s in sequence)
+        cuts = sorted([0, len(text), *rng.choices(range(len(text)), k=25)])
+        assert render([text[i:j] for i, j in zip(cuts, cuts[1:])]) == expected

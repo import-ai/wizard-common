@@ -8,6 +8,8 @@ from common.utils import remove_continuous_break_lines
 from pydantic import BaseModel, Field, field_validator
 from pypinyin import lazy_pinyin
 
+WEB_REF_PREFIX = "【ref:"
+WEB_REF_LIMIT = 96
 CITATION_ID_PATTERN = re.compile(r"^C(\d+)(?:-|$)")
 HAN_PATTERN = re.compile(r"[\u4e00-\u9fff]+")
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
@@ -175,6 +177,17 @@ class Citation(PromptCite):
     source: str | None = None
     namespace_id: str | None = None
 
+    def web_link_tokens(self) -> dict[str, str]:
+        """The search prompt and the stream registry share the same wire keys."""
+        if self.source != "web" or not re.fullmatch(
+            r"C[0-9]+(?:-[A-Za-z0-9-]+)?", self.id
+        ):
+            return {}
+        prefix = WEB_REF_PREFIX + self.id
+        if len(prefix) + len(":T】") > WEB_REF_LIMIT:
+            return {}
+        return {"title_ref": prefix + ":T】", "url_ref": prefix + ":U】"}
+
     def to_prompt(self, exclude_id: bool = False) -> str:
         attrs: dict = self.model_dump(
             exclude_none=True, exclude={"snippet", "link", "id"}
@@ -189,13 +202,8 @@ class Citation(PromptCite):
         ):
             attrs["host"] = host
         body = self.model_dump(exclude_none=True, include={"snippet"})
-        if (
-            self.source == "web"
-            and cite_marker
-            and re.fullmatch(r"C[0-9]+(?:-[A-Za-z0-9-]+)?", self.id)
-        ):
-            body["title_ref"] = f'<ref id="{self.id}" type="title"/>'
-            body["url_ref"] = f'<ref id="{self.id}" type="url"/>'
+        if cite_marker:
+            body.update(self.web_link_tokens())
         return to_prompt(
             attrs,
             body,

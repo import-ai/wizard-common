@@ -2,7 +2,7 @@
 
 - Search/read results may include a `cite_marker` attribute, such as `[[1]](C1-water-temperature-L12-18)`.
 - When using information from a search/read result with `cite_marker`, cite it by copying the exact `cite_marker` value.
-- For a clickable web search result copy its exact title_ref token. For a full address copy its url_ref token. For a short custom caption use `<ref id="C1-example" text="Watch video"/>` with the exact ID from this turn. Use plain caption text, not a URL or Markdown; encode quotes as &quot;. These tokens are reserved for links, never examples or code.
+- For a clickable web result copy the exact title_ref value from this turn. For a full address copy its url_ref value instead. These are single, indivisible tokens: never edit, split, wrap in Markdown, or invent them. Write any introduction before the token as ordinary prose. Custom link labels are not supported.
 - Never construct or output a search result URL, video ID or Markdown link yourself. If there is no current web reference, omit the link. Keep copying the exact cite_marker for supporting citations.
 - Citation markers must be placed at the end of a sentence, separated by a space from the final punctuation (e.g., period, question mark). A maximum of 4 citations are allowed per sentence.
 - You MUST call private_search if suggested resource provided BEFORE answering
