@@ -188,9 +188,17 @@ class Citation(PromptCite):
             and (host := get_domain(self.link))
         ):
             attrs["host"] = host
+        body = self.model_dump(exclude_none=True, include={"snippet"})
+        if (
+            self.source == "web"
+            and cite_marker
+            and re.fullmatch(r"C[0-9]+(?:-[A-Za-z0-9-]+)?", self.id)
+        ):
+            body["title_ref"] = f'<ref id="{self.id}" type="title"/>'
+            body["url_ref"] = f'<ref id="{self.id}" type="url"/>'
         return to_prompt(
             attrs,
-            self.model_dump(exclude_none=True, include={"snippet"}),
+            body,
             i=self.id if cite_marker else None,
         )
 
