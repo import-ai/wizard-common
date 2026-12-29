@@ -218,3 +218,28 @@ def test_error_tool_wrapper_shape():
         "status": "failed",
         "error": TOOL_FAILED_ERROR,
     }
+
+
+async def test_sparse_history_continues_above_largest_number():
+    history = MessageDto.model_validate(
+        {
+            "message": {"role": "tool", "tool_call_id": "previous"},
+            "attrs": {
+                "citations": [{"id": "C42-video", "link": "https://example.org"}]
+            },
+        }
+    )
+    executor = ToolExecutor(config=config(search))
+    messages = [
+        history,
+        assistant_message(call("c1", "private_search"), call("c2", "private_search")),
+    ]
+    tools = [
+        item
+        async for item in executor.astream(messages, TraceInfo())
+        if isinstance(item, MessageDto)
+    ]
+    assert [tool.attrs.citations[0].id.split("-")[0] for tool in tools] == [
+        "C43",
+        "C44",
+    ]
